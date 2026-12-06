@@ -1,0 +1,21 @@
+Cancellation Information
+
+Passengers can request cancellation of an eligible booking using their booking reference or PNR.
+
+Cancellation eligibility depends on the booking status and applicable fare rules.
+
+A confirmed booking may be eligible for cancellation depending on the applicable booking conditions.
+
+A booking that has already been cancelled cannot normally be cancelled again.
+
+The cancellation process changes the booking status to Cancelled when the request is successfully processed.
+
+Passengers should verify their booking reference before requesting cancellation.
+
+Cancellation may result in a refund depending on the booking conditions.
+
+Refund eligibility and refund amounts depend on the applicable fare rules and booking conditions.
+
+Passengers should contact airline support if they need assistance with a cancellation.
+
+The airline assistant should not invent cancellation rules or refund amounts that are not available in the knowledge base or booking system.

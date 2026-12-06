@@ -1,0 +1,23 @@
+Travel Documents Information
+
+Passengers should carry the travel documents required for their journey.
+
+The documents required depend on the destination, nationality, and applicable travel regulations.
+
+Passengers may need a valid government-issued identification document for domestic travel.
+
+International travel may require a valid passport.
+
+Some international destinations may require a visa or other entry authorization.
+
+Passengers should check the applicable entry requirements before travelling internationally.
+
+The name on the booking should match the passenger's applicable travel document where required.
+
+Passengers should ensure that their travel documents are valid before travelling.
+
+Additional documents may be required depending on the destination and purpose of travel.
+
+The airline assistant should not provide a definitive legal or immigration decision.
+
+Passengers should verify current travel-document and entry requirements with the relevant official authorities before travelling.

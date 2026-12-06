@@ -1,0 +1,29 @@
+Q: What time should I arrive at the airport?
+A: Passengers should arrive at the airport well before their scheduled departure time.
+
+Q: How can I check in?
+A: You can check in using the airline's online check-in service or at the airport check-in counter.
+
+Q: How much baggage can I carry?
+A: Baggage allowance depends on the ticket type and airline rules.
+
+Q: What should I do if my flight is cancelled?
+A: Contact the airline support team for information about rebooking or refund options.
+
+Q: How can I cancel my booking?
+A: You can request cancellation using your booking reference or contact customer support.
+
+Q: How can I get a refund?
+A: Refund eligibility depends on the booking status and applicable fare rules.
+
+Q: What is a PNR?
+A: A PNR is a booking reference used to identify your reservation.
+
+Q: How can I find my booking?
+A: Provide your valid PNR to the airline customer support assistant.
+
+Q: What documents are needed for travel?
+A: Required travel documents depend on the destination and applicable travel requirements.
+
+Q: What should I do if my baggage is lost?
+A: Report the lost baggage to the airline baggage service desk at the airport.

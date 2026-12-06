@@ -1,0 +1,25 @@
+Refund Information
+
+Refund eligibility depends on the booking status and applicable fare rules.
+
+A cancelled booking may be eligible for a refund depending on the booking conditions.
+
+A confirmed booking may not automatically qualify for a refund.
+
+The refund amount should be calculated using the applicable booking rules or refund system.
+
+The airline assistant should use the refund amount provided by the booking system when available.
+
+The assistant should never invent a refund amount.
+
+Passengers should provide a valid PNR or booking reference when asking about a booking-specific refund.
+
+If the booking cannot be found, the assistant should inform the passenger that the booking could not be located.
+
+Refund processing information should only be provided when it is available from the booking system or applicable policy.
+
+For this project demo, a cancelled booking is configured with a refund amount of ₹5000.
+
+For this project demo, a confirmed booking is configured with a refund amount of ₹0.
+
+The demo refund rules are for testing purposes and do not represent a real airline refund policy.
