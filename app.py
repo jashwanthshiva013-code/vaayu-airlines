@@ -4,7 +4,7 @@ from flask_cors import CORS
 from dotenv import load_dotenv
 from mongodb_connection import connect_mongodb
 from agent.agent import run_agent, booking_state
-from rag.rag_pipeline import ask_rag
+from rag.rag_pipeline import ask_rag, GeminiTemporaryError
 import uuid
 import airportsdata
 import os

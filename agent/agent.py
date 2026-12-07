@@ -1,7 +1,12 @@
-from datetime import datetime
+import os
 import re
 import requests
+
+from datetime import datetime
+from dotenv import load_dotenv
+
 from flight_api.flight_service import get_airport_code
+
 from agent.tools import (
     check_booking,
     search_flight,
@@ -14,6 +19,8 @@ from agent.tools import (
     make_payment,
     create_pending_booking
 )
+
+load_dotenv()
 
 
 # =========================================================
@@ -74,51 +81,51 @@ def send_booking_completed_to_n8n(booking, payment_result):
 
     try:
 
+        webhook_url = os.getenv("N8N_BOOKING_WEBHOOK_URL")
+
+        if not webhook_url:
+            print("N8N_BOOKING_WEBHOOK_URL is not configured.")
+            return False
+
         data = {
-            "timestamp": datetime.now().strftime(
-                "%Y-%m-%d %H:%M:%S"
-            ),
-
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "session_id": "booking-session",
-
             "user_name": booking["name"],
-
+            "passenger_name": booking["name"],
             "email": booking["email"],
-
             "phone": booking["phone"],
-
             "pnr": booking["pnr"],
-
             "flight_number": booking["flight_number"],
-
             "origin": booking["origin"],
-
             "destination": booking["destination"],
-
             "booking_status": booking["booking_status"],
-
             "payment_id": payment_result["payment_id"],
-
             "amount": payment_result["amount"]
         }
 
         response = requests.post(
-            "https://vaaayu013.app.n8n.cloud/webhook-test/booking-email",
+            webhook_url,
             json=data,
-            timeout=10
+            timeout=15
         )
+
+        response.raise_for_status()
 
         print(
             "Booking completed data sent to n8n:",
             response.status_code
         )
 
-    except Exception as e:
+        return True
+
+    except Exception as error:
 
         print(
             "Booking completed webhook failed:",
-            e
+            error
         )
+
+        return False
 
 
 # =========================================================
@@ -247,7 +254,7 @@ def initialize_booking_from_website(message):
 
     booking_state["destination"] = destination
 
-    booking_state["flights"] = external_flights
+    booking_state["flights"] = [selected_flight]
 
     booking_state["selected_flight"] = selected_flight
 
@@ -511,86 +518,6 @@ def run_agent(message):
             "Please try another route."
         )
 
-
-
-        # -------------------------------------------------
-        # REAL FLIGHTS FOUND
-        # -------------------------------------------------
-
-        if external_flights:
-
-            booking_state["flights"] = (
-                external_flights
-            )
-
-            booking_state["step"] = "flight"
-
-            response = (
-                f"Flights found from "
-                f"{origin} to {destination}:\n\n"
-            )
-
-            for index, flight in enumerate(
-                external_flights[:5],
-                start=1
-            ):
-
-                response += (
-                    f"{index}. "
-                    f"{flight['flight_number']} - "
-                    f"{flight['airline']} - "
-                    f"Departure: "
-                    f"{flight['departure_time']} - "
-                    f"Arrival: "
-                    f"{flight['arrival_time']}\n"
-                )
-
-            response += (
-                "\nPlease enter the flight number "
-                "you want to book."
-            )
-
-            return response
-
-
-        # -------------------------------------------------
-        # FALLBACK TO SQLITE
-        # -------------------------------------------------
-
-        flight = search_flight(
-            origin,
-            destination
-        )
-
-        if flight:
-
-            booking_state["flights"] = [
-                flight
-            ]
-
-            booking_state["step"] = "flight"
-
-            return (
-                f"Flight "
-                f"{flight['flight_number']} "
-                f"is available from "
-                f"{flight['origin']} to "
-                f"{flight['destination']}.\n"
-                f"Departure: "
-                f"{flight['departure_time']}\n"
-                f"Arrival: "
-                f"{flight['arrival_time']}\n\n"
-                f"Please enter the flight number "
-                f"you want to book."
-            )
-
-
-        return (
-            f"Sorry, I could not find flights "
-            f"from {origin} to {destination}."
-        )
-
-
     # =====================================================
     # STEP 3 - SELECT FLIGHT
     # =====================================================
@@ -765,30 +692,29 @@ def run_agent(message):
         )
 
 
+
     # =====================================================
     # STEP 7 - PAYMENT
     # =====================================================
 
     if booking_state.get("step") == "payment":
 
-        amount_match = re.search(
-            r"\d+",
-            message
-        )
+        # -------------------------------------------------
+        # VALIDATE PAYMENT AMOUNT
+        # -------------------------------------------------
 
+        amount_match = re.search(r"\d+", message)
 
         if not amount_match:
-
             return (
                 "Please enter a valid payment amount.\n"
                 "For example: Pay 5000"
             )
 
+        amount = int(amount_match.group())
 
-        amount = int(
-            amount_match.group()
-        )
-
+        if amount <= 0:
+            return "Payment amount must be greater than zero."
 
         # -------------------------------------------------
         # PROCESS TEST PAYMENT
@@ -796,25 +722,20 @@ def run_agent(message):
 
         result = make_payment(amount)
 
-
-        if result["status"] != "success":
-
-            return (
-                f"Payment failed: "
-                f"{result['message']}"
+        if not result or result.get("status") != "success":
+            error_message = (
+                result.get("message", "Unknown payment error")
+                if result else "Payment service unavailable"
             )
 
+            return f"Payment failed: {error_message}"
 
-        # Store payment information
+        # -------------------------------------------------
+        # STORE PAYMENT INFORMATION
+        # -------------------------------------------------
 
-        booking_state["payment_id"] = (
-            result["payment_id"]
-        )
-
-        booking_state["payment_amount"] = (
-            result["amount"]
-        )
-
+        booking_state["payment_id"] = result["payment_id"]
+        booking_state["payment_amount"] = result["amount"]
 
         # -------------------------------------------------
         # CREATE FINAL BOOKING
@@ -827,14 +748,13 @@ def run_agent(message):
             booking_state["flight_id"]
         )
 
-
         if booking is None:
-
             return (
-                "Payment was successful, "
-                "but I could not create the booking."
+                "Payment was successful, but I could not "
+                "create the booking. Please contact support "
+                "with your payment ID: "
+                f"{result['payment_id']}"
             )
-
 
         # -------------------------------------------------
         # BOOKING COMPLETED
@@ -842,19 +762,18 @@ def run_agent(message):
 
         booking_state["step"] = "completed"
 
-
         # Send completed booking to n8n
+        try:
+            send_booking_completed_to_n8n(
+                booking,
+                result
+            )
+        except Exception as e:
+            print("n8n booking notification failed:", e)
 
-        send_booking_completed_to_n8n(
-            booking,
-            result
-        )
-
-
-        return (
+        response = (
             "Payment successful! 💳\n\n"
-            f"Payment ID: "
-            f"{result['payment_id']}\n"
+            f"Payment ID: {result['payment_id']}\n"
             f"Amount: ₹{result['amount']}\n\n"
             "Booking created successfully! 🎫\n\n"
             f"PNR: {booking['pnr']}\n"
@@ -867,6 +786,11 @@ def run_agent(message):
             f"To: {booking['destination']}\n"
             f"Status: {booking['booking_status']}"
         )
+
+        # Clear completed booking state
+        booking_state.clear()
+
+        return response
 
 
     # =====================================================
