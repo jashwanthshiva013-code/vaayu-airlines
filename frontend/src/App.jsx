@@ -1,236 +1,447 @@
 
-import { useState, useEffect, useRef } from "react";
+import { useState } from "react";
 import "./App.css";
 
 const API_BASE = "http://127.0.0.1:5000";
 
-function App() {
-  // ============================================================
-  // STATES
-  // ============================================================
+const navItems = [
+  ["home", "Home"],
+  ["search", "Search Flights"],
+  ["booking", "Book Flight"],
+  ["tickets", "My Tickets"],
+  ["history", "Booking History"],
+  ["destinations", "Destinations"],
+  ["assistant", "AI Assistant"],
+];
 
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+const destinations = [
+  { name: "Hyderabad", detail: "City of Pearls", emoji: "🏛️" },
+  { name: "Mumbai", detail: "The City of Dreams", emoji: "🌆" },
+  { name: "Delhi", detail: "India's Capital", emoji: "🏙️" },
+  { name: "Goa", detail: "Beaches and relaxation", emoji: "🏖️" },
+];
+
+const pageTitles = {
+  search: ["Search Flights", "Find available flights for your journey."],
+  booking: ["Book a Flight", "Start your reservation with VAAYU AIRLINES."],
+  tickets: ["My Tickets", "View and manage your VAAYU AIRLINES tickets."],
+  history: ["Booking History", "Find your reservation using your PNR."],
+  destinations: [
+    "Popular Destinations",
+    "Explore destinations and plan your journey.",
+  ],
+  assistant: [
+    "AI Travel Assistant",
+    "Get help with flights, bookings and travel.",
+  ],
+};
+
+export default function App() {
+  const [page, setPage] = useState("home");
+
+  const [origin, setOrigin] = useState("");
+  const [destination, setDestination] = useState("");
   const [date, setDate] = useState("");
 
-  // Selected airport objects
-  const [selectedOrigin, setSelectedOrigin] = useState(null);
-  const [selectedDestination, setSelectedDestination] = useState(null);
+  const [originSuggestions, setOriginSuggestions] = useState([]);
+  const [destinationSuggestions, setDestinationSuggestions] = useState([]);
 
-  // Airport suggestions
-  const [fromSuggestions, setFromSuggestions] = useState([]);
-  const [toSuggestions, setToSuggestions] = useState([]);
-
-  const [showFromSuggestions, setShowFromSuggestions] = useState(false);
-  const [showToSuggestions, setShowToSuggestions] = useState(false);
-
-  const [loadingFrom, setLoadingFrom] = useState(false);
-  const [loadingTo, setLoadingTo] = useState(false);
-
-  // Flights
   const [flights, setFlights] = useState([]);
-  const [loadingFlights, setLoadingFlights] = useState(false);
-  const [flightError, setFlightError] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState("");
 
-  // AI Chat
-  const [showChat, setShowChat] = useState(false);
-  const [message, setMessage] = useState("");
-  const [chatMessages, setChatMessages] = useState([]);
-  const [sendingMessage, setSendingMessage] = useState(false);
+  const [pnr, setPnr] = useState("");
+  const [booking, setBooking] = useState(null);
+  const [bookingError, setBookingError] = useState("");
+  const [checkingBooking, setCheckingBooking] = useState(false);
 
-  const chatBodyRef = useRef(null);
+  const [ticketEmail, setTicketEmail] = useState("");
+  const [ticketPhone, setTicketPhone] = useState("");
+  const [tickets, setTickets] = useState([]);
+  const [ticketsLoading, setTicketsLoading] = useState(false);
+  const [ticketsError, setTicketsError] = useState("");
+  const [ticketsSearched, setTicketsSearched] = useState(false);
 
-  // ============================================================
-  // AIRPORT AUTOCOMPLETE - FROM
-  // ============================================================
+  const [chatText, setChatText] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
 
-  useEffect(() => {
-    if (selectedOrigin || !from.trim()) {
-      setFromSuggestions([]);
-      setShowFromSuggestions(false);
-      return;
+  const [messages, setMessages] = useState([
+    {
+      role: "assistant",
+      text: "Hello! Welcome to VAAYU AIRLINES. How can I help you today?",
+    },
+  ]);
+
+  // ==========================================
+  // CITY AUTOCOMPLETE
+  // ==========================================
+
+  async function fetchCitySuggestions(query) {
+    if (query.trim().length < 2) {
+      return [];
     }
 
-    const controller = new AbortController();
+    try {
+      const response = await fetch(
+        `${API_BASE}/api/airports?q=${encodeURIComponent(query.trim())}`
+      );
 
-    const timer = setTimeout(async () => {
-      try {
-        setLoadingFrom(true);
-
-        const response = await fetch(
-          `${API_BASE}/api/airports?q=${encodeURIComponent(from.trim())}`,
-          { signal: controller.signal }
-        );
-
-        const data = await response.json();
-
-        if (!response.ok) {
-          throw new Error("Unable to load origin airports.");
-        }
-
-        setFromSuggestions(Array.isArray(data) ? data : []);
-        setShowFromSuggestions(true);
-      } catch (error) {
-        if (error.name !== "AbortError") {
-          console.error("Origin autocomplete error:", error);
-          setFromSuggestions([]);
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoadingFrom(false);
-        }
+      if (!response.ok) {
+        throw new Error("Unable to fetch cities");
       }
-    }, 250);
 
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [from, selectedOrigin]);
+      const data = await response.json();
 
-  // ============================================================
-  // AIRPORT AUTOCOMPLETE - TO
-  // ============================================================
-
-  useEffect(() => {
-    if (selectedDestination || !to.trim()) {
-      setToSuggestions([]);
-      setShowToSuggestions(false);
-      return;
-    }
-
-    const controller = new AbortController();
-
-    const timer = setTimeout(async () => {
-      try {
-        setLoadingTo(true);
-
-        const response = await fetch(
-          `${API_BASE}/api/airports?q=${encodeURIComponent(to.trim())}`,
-          { signal: controller.signal }
-        );
-
-        const data = await response.json();
-
-        if (!response.ok) {
-          throw new Error("Unable to load destination airports.");
-        }
-
-        setToSuggestions(Array.isArray(data) ? data : []);
-        setShowToSuggestions(true);
-      } catch (error) {
-        if (error.name !== "AbortError") {
-          console.error("Destination autocomplete error:", error);
-          setToSuggestions([]);
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoadingTo(false);
-        }
+      if (!Array.isArray(data)) {
+        return [];
       }
-    }, 250);
 
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [to, selectedDestination]);
+      const uniqueCities = [
+        ...new Map(
+          data
+            .filter((item) => item.city)
+            .map((item) => [item.city.toLowerCase(), item])
+        ).values(),
+      ];
 
-  // ============================================================
-  // SELECT AIRPORT
-  // ============================================================
-
-  const selectOrigin = (airport) => {
-    setSelectedOrigin(airport);
-    setFrom(`${airport.city || airport.name} (${airport.iata})`);
-    setFromSuggestions([]);
-    setShowFromSuggestions(false);
-    setFlights([]);
-    setFlightError("");
-  };
-
-  const selectDestination = (airport) => {
-    setSelectedDestination(airport);
-    setTo(`${airport.city || airport.name} (${airport.iata})`);
-    setToSuggestions([]);
-    setShowToSuggestions(false);
-    setFlights([]);
-    setFlightError("");
-  };
-
-  // ============================================================
-  // AUTO SCROLL CHAT
-  // ============================================================
-
-  useEffect(() => {
-    if (chatBodyRef.current) {
-      chatBodyRef.current.scrollTop =
-        chatBodyRef.current.scrollHeight;
+      return uniqueCities;
+    } catch (error) {
+      console.error("City autocomplete error:", error);
+      return [];
     }
-  }, [chatMessages, showChat]);
+  }
 
-  // ============================================================
-  // SWAP ORIGIN AND DESTINATION
-  // ============================================================
-
-  const swapLocations = () => {
-    const oldFrom = from;
-    const oldTo = to;
-
-    const oldOrigin = selectedOrigin;
-    const oldDestination = selectedDestination;
-
-    setFrom(oldTo);
-    setTo(oldFrom);
-
-    setSelectedOrigin(oldDestination);
-    setSelectedDestination(oldOrigin);
-
-    setFromSuggestions([]);
-    setToSuggestions([]);
-
-    setShowFromSuggestions(false);
-    setShowToSuggestions(false);
-
+  async function handleOriginChange(value) {
+    setOrigin(value);
     setFlights([]);
-    setFlightError("");
-  };
+    setSearchError("");
 
-  // ============================================================
-  // SEARCH FLIGHTS
-  // ============================================================
-
-  const searchFlights = async () => {
-    if (!from.trim() || !to.trim()) {
-      alert("Please enter both origin and destination.");
+    if (value.trim().length < 2) {
+      setOriginSuggestions([]);
       return;
     }
 
-    const originCode = selectedOrigin?.iata || from.trim();
-    const destinationCode =
-      selectedDestination?.iata || to.trim();
+    const suggestions = await fetchCitySuggestions(value);
+    setOriginSuggestions(suggestions);
+  }
 
-    if (originCode.toUpperCase() === destinationCode.toUpperCase()) {
-      alert("Origin and destination cannot be the same airport.");
-      return;
-    }
-
-    if (!date) {
-      alert("Please select your travel date.");
-      return;
-    }
-
-    setShowFromSuggestions(false);
-    setShowToSuggestions(false);
-
-    setLoadingFlights(true);
+  async function handleDestinationChange(value) {
+    setDestination(value);
     setFlights([]);
-    setFlightError("");
+    setSearchError("");
+
+    if (value.trim().length < 2) {
+      setDestinationSuggestions([]);
+      return;
+    }
+
+    const suggestions = await fetchCitySuggestions(value);
+    setDestinationSuggestions(suggestions);
+  }
+
+  function selectOriginCity(city) {
+    setOrigin(city);
+    setOriginSuggestions([]);
+    setFlights([]);
+    setSearchError("");
+  }
+
+  function selectDestinationCity(city) {
+    setDestination(city);
+    setDestinationSuggestions([]);
+    setFlights([]);
+    setSearchError("");
+  }
+
+  // ==========================================
+  // NAVIGATION
+  // ==========================================
+
+  function goTo(nextPage) {
+    setPage(nextPage);
+    setOriginSuggestions([]);
+    setDestinationSuggestions([]);
+
+    window.scrollTo({
+      top: 0,
+      behavior: "smooth",
+    });
+  }
+
+  // ==========================================
+  // FLIGHT DETAILS HELPERS
+  // ==========================================
+
+  function getFlightNumber(flight) {
+    return (
+      flight.flight_number ||
+      flight.flight_iata ||
+      flight.flight?.iata ||
+      flight.flight ||
+      flight.number ||
+      "Flight number unavailable"
+    );
+  }
+
+  function getAirlineName(flight) {
+    if (typeof flight.airline === "string") {
+      return flight.airline;
+    }
+
+    return (
+      flight.airline?.name ||
+      flight.airline_name ||
+      flight.airline?.iata ||
+      "Airline unavailable"
+    );
+  }
+
+  function getDepartureTime(flight) {
+    return (
+      flight.departure_time ||
+      flight.departure?.scheduled ||
+      flight.departure?.estimated ||
+      flight.departure?.actual ||
+      null
+    );
+  }
+
+  function getArrivalTime(flight) {
+    return (
+      flight.arrival_time ||
+      flight.arrival?.scheduled ||
+      flight.arrival?.estimated ||
+      flight.arrival?.actual ||
+      null
+    );
+  }
+
+  function getOriginCity(flight) {
+    return (
+      flight.origin_city ||
+      flight.departure?.city ||
+      flight.origin ||
+      origin
+    );
+  }
+
+  function getDestinationCity(flight) {
+    return (
+      flight.destination_city ||
+      flight.arrival?.city ||
+      flight.destination ||
+      destination
+    );
+  }
+
+  function getOriginAirport(flight) {
+    return (
+      flight.origin_airport ||
+      flight.origin_airport_name ||
+      flight.departure?.airport ||
+      "Airport details unavailable"
+    );
+  }
+
+  function getDestinationAirport(flight) {
+    return (
+      flight.destination_airport ||
+      flight.destination_airport_name ||
+      flight.arrival?.airport ||
+      "Airport details unavailable"
+    );
+  }
+
+  function getOriginCode(flight) {
+    return (
+      flight.origin_iata ||
+      flight.origin_code ||
+      flight.departure?.iata ||
+      ""
+    );
+  }
+
+  function getDestinationCode(flight) {
+    return (
+      flight.destination_iata ||
+      flight.destination_code ||
+      flight.arrival?.iata ||
+      ""
+    );
+  }
+
+  // ==========================================
+  // FLIGHT STATUS
+  // ==========================================
+
+  function getFlightStatus(flight) {
+    const status = String(
+      flight.flight_status ||
+      flight.status ||
+      flight.status_name ||
+      ""
+    ).toLowerCase();
+
+    const departureDelay = Number(
+      flight.departure?.delay ??
+      flight.departure_delay ??
+      0
+    );
+
+    const arrivalDelay = Number(
+      flight.arrival?.delay ??
+      flight.arrival_delay ??
+      0
+    );
+
+    if (status.includes("cancel")) {
+      return "Cancelled";
+    }
+
+    if (status.includes("landed")) {
+      return "Landed";
+    }
+
+    if (status.includes("divert")) {
+      return "Diverted";
+    }
+
+    if (status.includes("incident")) {
+      return "Incident";
+    }
+
+    if (
+      status.includes("delay") ||
+      departureDelay > 0 ||
+      arrivalDelay > 0
+    ) {
+      return "Delayed";
+    }
+
+    if (
+      status.includes("active") ||
+      status.includes("en route") ||
+      status.includes("in flight")
+    ) {
+      return "In Flight";
+    }
+
+    if (status.includes("scheduled")) {
+      return "Scheduled";
+    }
+
+    if (
+      status.includes("on time") ||
+      status.includes("ontime")
+    ) {
+      return "On Time";
+    }
+
+    return "Status Unavailable";
+  }
+
+  function getStatusClass(status) {
+    switch (status) {
+      case "Landed":
+      case "On Time":
+        return "status-success";
+
+      case "Delayed":
+        return "status-warning";
+
+      case "Cancelled":
+      case "Diverted":
+      case "Incident":
+        return "status-danger";
+
+      case "In Flight":
+        return "status-info";
+
+      case "Scheduled":
+      default:
+        return "status-neutral";
+    }
+  }
+
+  // ==========================================
+  // REMOVE EXACT DUPLICATE FLIGHTS
+  // ==========================================
+
+  function removeDuplicateFlights(flightList) {
+    const uniqueFlights = new Map();
+
+    flightList.forEach((flight, index) => {
+      const flightNumber = getFlightNumber(flight);
+      const airline = getAirlineName(flight);
+      const departure = getDepartureTime(flight) || "";
+      const arrival = getArrivalTime(flight) || "";
+
+      const uniqueKey = [
+        flightNumber,
+        airline,
+        departure,
+        arrival,
+        getOriginCity(flight),
+        getDestinationCity(flight),
+      ]
+        .map((value) => String(value).trim().toLowerCase())
+        .join("|");
+
+      if (!uniqueFlights.has(uniqueKey)) {
+        uniqueFlights.set(uniqueKey, {
+          ...flight,
+          _uniqueId: `${uniqueKey}-${index}`,
+        });
+      }
+    });
+
+    return Array.from(uniqueFlights.values());
+  }
+
+  // ==========================================
+  // FLIGHT SEARCH
+  // ==========================================
+
+  async function handleSearch(event) {
+    event.preventDefault();
+
+    setSearchError("");
+    setFlights([]);
+    setOriginSuggestions([]);
+    setDestinationSuggestions([]);
+
+    const fromCity = origin.trim();
+    const toCity = destination.trim();
+
+    if (!fromCity || !toCity || !date) {
+      setSearchError(
+        "Please enter departure city, destination city and travel date."
+      );
+      return;
+    }
+
+    if (fromCity.toLowerCase() === toCity.toLowerCase()) {
+      setSearchError(
+        "Departure and destination cities cannot be the same."
+      );
+      return;
+    }
+
+    const selectedDate = new Date(`${date}T00:00:00`);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    if (selectedDate < today) {
+      setSearchError("Please select today or a future travel date.");
+      return;
+    }
+
+    setSearching(true);
 
     try {
       const params = new URLSearchParams({
-        origin: originCode,
-        destination: destinationCode,
+        origin: fromCity,
+        destination: toCity,
         date: date,
       });
 
@@ -241,73 +452,228 @@ function App() {
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.error || "Flight search failed.");
-      }
-
-      if (!Array.isArray(data)) {
-        throw new Error(data.error || "Invalid flight data received.");
-      }
-
-      console.log("Flights received from backend:", data);
-
-      const matchingFlights = data.filter((flight) => {
-        if (!flight.departure_time) {
-          return false;
-        }
-
-        const departureDate = String(
-          flight.departure_time
-        ).slice(0, 10);
-
-        return departureDate === date;
-      });
-
-      console.log(
-        "Flights matching selected date:",
-        matchingFlights
-      );
-
-      setFlights(matchingFlights);
-
-      if (matchingFlights.length === 0) {
-        setFlightError(
-          `No flights were returned for ${from} to ${to} on ${date}.`
+        throw new Error(
+          data.error ||
+          data.message ||
+          "Unable to search flights. Please try again."
         );
+      }
+
+      let flightList = [];
+
+      if (Array.isArray(data)) {
+        flightList = data;
+      } else if (Array.isArray(data.flights)) {
+        flightList = data.flights;
+      } else if (Array.isArray(data.results)) {
+        flightList = data.results;
+      } else if (Array.isArray(data.data)) {
+        flightList = data.data;
+      }
+
+      if (flightList.length === 0) {
+        setFlights([]);
+        setSearchError(
+          `No flights found from ${fromCity} to ${toCity} for ${date}. Please try another date or route.`
+        );
+        return;
+      }
+
+      const uniqueFlights = removeDuplicateFlights(flightList);
+
+      setFlights(uniqueFlights);
+
+      if (uniqueFlights.length === 0) {
+        setSearchError("No flights found for this route and date.");
       }
     } catch (error) {
       console.error("Flight search error:", error);
 
       setFlights([]);
-      setFlightError(
-        error.message || "Unable to connect to the airline server."
+
+      setSearchError(
+        error.message ||
+        "Could not connect to the airline server. Please check whether the backend is running."
       );
     } finally {
-      setLoadingFlights(false);
+      setSearching(false);
     }
-  };
+  }
 
-  // ============================================================
-  // SEND MESSAGE TO AI
-  // ============================================================
+  // ==========================================
+  // TIME FORMATTING
+  // ==========================================
 
-  const sendMessage = async (customMessage) => {
-    const userMessage = (
-      customMessage !== undefined ? customMessage : message
-    ).trim();
+  function formatTime(value) {
+    if (!value) {
+      return "Not available";
+    }
 
-    if (!userMessage || sendingMessage) {
+    const parsed = new Date(value);
+
+    if (Number.isNaN(parsed.getTime())) {
+      return "Not available";
+    }
+
+    return parsed.toLocaleString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    });
+  }
+
+  // ==========================================
+  // BOOKING LOOKUP
+  // ==========================================
+
+  async function lookupBooking(event) {
+    event.preventDefault();
+
+    setBooking(null);
+    setBookingError("");
+
+    if (!pnr.trim()) {
+      setBookingError("Please enter your PNR.");
       return;
     }
 
-    setShowChat(true);
-    setSendingMessage(true);
+    setCheckingBooking(true);
 
-    setChatMessages((previous) => [
-      ...previous,
-      { sender: "user", text: userMessage },
+    try {
+      const response = await fetch(
+        `${API_BASE}/booking/${encodeURIComponent(
+          pnr.trim().toUpperCase()
+        )}`
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          data.error ||
+          data.message ||
+          "Booking not found. Please check your PNR."
+        );
+      }
+
+      setBooking(data);
+    } catch (error) {
+      setBookingError(
+        error.message ||
+        "Unable to retrieve booking details."
+      );
+    } finally {
+      setCheckingBooking(false);
+    }
+  }
+
+  // ==========================================
+  // MY TICKETS
+  // ==========================================
+
+  async function loadMyTickets(emailValue = ticketEmail, phoneValue = ticketPhone) {
+    const cleanEmail = String(emailValue || "").trim();
+    const cleanPhone = String(phoneValue || "").trim();
+
+    setTicketsError("");
+    setTickets([]);
+    setTicketsSearched(false);
+
+    if (!cleanEmail || !cleanPhone) {
+      setTicketsError("Please enter the email address and phone number used for booking.");
+      return;
+    }
+
+    setTicketsLoading(true);
+
+    try {
+      const params = new URLSearchParams({
+        email: cleanEmail,
+        phone: cleanPhone,
+      });
+
+      const response = await fetch(`${API_BASE}/api/my-tickets?${params.toString()}`);
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Unable to retrieve your tickets.");
+      }
+
+      const ticketList = Array.isArray(data)
+        ? data
+        : Array.isArray(data.tickets)
+          ? data.tickets
+          : [];
+
+      setTickets(ticketList);
+      setTicketsSearched(true);
+
+      if (ticketList.length === 0) {
+        setTicketsError("No confirmed or cancelled tickets were found for these details.");
+      }
+    } catch (error) {
+      setTicketsError(error.message || "Could not connect to the booking server.");
+    } finally {
+      setTicketsLoading(false);
+    }
+  }
+
+  function printTicket(ticketId) {
+    const ticketElement = document.getElementById(`ticket-${ticketId}`);
+    if (!ticketElement) return;
+
+    const printWindow = window.open("", "_blank", "width=900,height=700");
+    if (!printWindow) {
+      setTicketsError("Please allow pop-ups to print your ticket.");
+      return;
+    }
+
+    printWindow.document.write(`
+      <!doctype html>
+      <html>
+        <head>
+          <title>VAAYU AIRLINES Ticket</title>
+          <style>
+            body { font-family: Arial, sans-serif; padding: 24px; color: #172033; }
+            .ticket-card { border: 1px solid #cbd5e1; border-radius: 16px; padding: 24px; max-width: 760px; margin: auto; }
+            .ticket-header, .ticket-route, .ticket-grid { display: flex; justify-content: space-between; gap: 20px; }
+            .ticket-grid { flex-wrap: wrap; margin: 24px 0; }
+            .ticket-field { min-width: 40%; margin: 10px 0; }
+            .ticket-label { display: block; color: #64748b; font-size: 12px; margin-bottom: 5px; }
+            .ticket-value { font-weight: 700; }
+            .ticket-route { align-items: center; margin: 25px 0; font-size: 22px; font-weight: 800; }
+            .ticket-status { font-weight: 700; }
+            @media print { body { padding: 0; } }
+          </style>
+        </head>
+        <body>${ticketElement.outerHTML}</body>
+      </html>
+    `);
+    printWindow.document.close();
+    printWindow.focus();
+    printWindow.print();
+    printWindow.close();
+  }
+
+  // ==========================================
+  // AI CHAT
+  // ==========================================
+
+  async function sendChat(message = chatText) {
+    const cleanMessage = String(message || "").trim();
+
+    if (!cleanMessage || chatBusy) return;
+
+    setMessages((old) => [
+      ...old,
+      { role: "user", text: cleanMessage },
     ]);
 
-    setMessage("");
+    setChatText("");
+    setChatBusy(true);
 
     try {
       const response = await fetch(`${API_BASE}/chat`, {
@@ -316,697 +682,1101 @@ function App() {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          message: userMessage,
+          message: cleanMessage,
         }),
       });
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.error || "AI server error.");
+        throw new Error(
+          data.error || "Assistant request failed."
+        );
       }
 
-      setChatMessages((previous) => [
-        ...previous,
+      const assistantReply = data.reply || data.response || "I couldn't find an answer.";
+
+      setMessages((old) => [
+        ...old,
         {
-          sender: "ai",
-          text: data.reply || "Sorry, I could not understand that.",
+          role: "assistant",
+          text: assistantReply,
         },
       ]);
-    } catch (error) {
-      console.error("AI assistant error:", error);
 
-      setChatMessages((previous) => [
-        ...previous,
+      if (/booking created successfully/i.test(assistantReply)) {
+        const emailMatch = assistantReply.match(/Email:\s*([^\s]+)/i);
+        const phoneMatch = assistantReply.match(/Phone:\s*([^\s]+)/i);
+
+        if (emailMatch && phoneMatch) {
+          const completedEmail = emailMatch[1].trim();
+          const completedPhone = phoneMatch[1].trim();
+
+          setTicketEmail(completedEmail);
+          setTicketPhone(completedPhone);
+          setPage("tickets");
+          await loadMyTickets(completedEmail, completedPhone);
+        }
+      }
+    } catch {
+      setMessages((old) => [
+        ...old,
         {
-          sender: "ai",
-          text: "Unable to connect to the AI assistant. Please try again.",
+          role: "assistant",
+          text:
+            "I couldn't connect to VAAYU AI. Please make sure the Flask backend is running.",
         },
       ]);
     } finally {
-      setSendingMessage(false);
+      setChatBusy(false);
     }
-  };
+  }
 
-  // ============================================================
-  // BOOK FLIGHT
-  // ============================================================
+  // ==========================================
+  // DESTINATION SELECTION
+  // ==========================================
 
-  const bookFlight = (flight) => {
-    const bookingMessage =
-      `I want to book flight ${flight.flight_number} from ${from} to ${to}`;
+  function chooseDestination(city) {
+    setOrigin("");
+    setDestination(city);
+    setDate("");
+    setOriginSuggestions([]);
+    setDestinationSuggestions([]);
+    setFlights([]);
+    setSearchError("");
 
-    sendMessage(bookingMessage);
-  };
+    goTo("search");
+  }
 
-  // ============================================================
-  // FORMAT DATE AND TIME
-  // ============================================================
-
-  const formatDateTime = (value) => {
-    if (!value) {
-      return "Time unavailable";
-    }
-
-    const parsedDate = new Date(value);
-
-    if (Number.isNaN(parsedDate.getTime())) {
-      return value;
-    }
-
-    return parsedDate.toLocaleString("en-IN", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: true,
-    });
-  };
-
-  // ============================================================
-  // AIRPORT DISPLAY HELPERS
-  // ============================================================
-
-  const getAirportCode = (flight, type) => {
-    if (type === "departure") {
-      return (
-        flight.origin_iata ||
-        flight.origin_city ||
-        flight.origin ||
-        "Source unavailable"
-      ).toUpperCase();
-    }
-
-    return (
-      flight.destination_iata ||
-      flight.destination_city ||
-      flight.destination ||
-      "Destination unavailable"
-    ).toUpperCase();
-  };
-
-  const getAirportName = (flight, type) => {
-    if (type === "departure") {
-      return (
-        flight.origin_airport ||
-        flight.origin_airport_name ||
-        "Airport information unavailable"
-      );
-    }
-
-    return (
-      flight.destination_airport ||
-      flight.destination_airport_name ||
-      "Airport information unavailable"
-    );
-  };
-
-  const getAirportLocation = (flight, type) => {
-    const city =
-      type === "departure"
-        ? flight.origin_city
-        : flight.destination_city;
-
-    const state =
-      type === "departure"
-        ? flight.origin_state
-        : flight.destination_state;
-
-    const country =
-      type === "departure"
-        ? flight.origin_country
-        : flight.destination_country;
-
-    return [city, state, country].filter(Boolean).join(", ");
-  };
-
-  // ============================================================
-  // AIRPORT SUGGESTION DROPDOWN
-  // ============================================================
-
-  const renderAirportSuggestions = (
-    suggestions,
-    visible,
-    loading,
-    onSelect
-  ) => {
-    if (!visible) return null;
-
-    return (
-      <div className="airport-suggestions">
-        {loading && (
-          <div className="airport-suggestion-message">
-            Searching airports...
-          </div>
-        )}
-
-        {!loading && suggestions.length === 0 && (
-          <div className="airport-suggestion-message">
-            No matching airports found.
-          </div>
-        )}
-
-        {!loading &&
-          suggestions.map((airport, index) => (
-            <button
-              type="button"
-              className="airport-suggestion-item"
-              key={`${airport.iata}-${index}`}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => onSelect(airport)}
-            >
-              <span className="airport-suggestion-icon">✈</span>
-
-              <span className="airport-suggestion-details">
-                <strong>
-                  {airport.city || airport.name} ({airport.iata})
-                </strong>
-
-                <small>{airport.name}</small>
-
-                <small>
-                  {[airport.state, airport.country]
-                    .filter(Boolean)
-                    .join(", ")}
-                </small>
-              </span>
-
-              <span className="airport-suggestion-code">
-                {airport.iata}
-              </span>
-            </button>
-          ))}
-      </div>
-    );
-  };
-
-  // ============================================================
-  // RETURN
-  // ============================================================
+  // ==========================================
+  // MAIN UI
+  // ==========================================
 
   return (
-    <div className="airline-app">
+    <div className="app">
 
-      {/* NAVBAR */}
+      {/* HEADER */}
 
-      <nav className="navbar">
-        <div className="logo">✈ VAAYU</div>
+      <header className="topbar">
 
-        <div className="nav-links">
-          <a href="#home">Home</a>
-          <a href="#flights">Flights</a>
-          <a href="#book">Book</a>
-          <a href="#booking">My Booking</a>
+        <button
+          className="brand"
+          onClick={() => goTo("home")}
+          aria-label="Go to home"
+          type="button"
+        >
+          <img
+            src="/vaayu-logo.png"
+            alt="VAAYU Logo"
+            className="brand-logo"
+          />
 
-          <button
-            type="button"
-            className="nav-ai-button"
-            onClick={() => setShowChat(true)}
-          >
-            ✨ AI
-          </button>
-        </div>
-      </nav>
+          <span className="brand-name">
+            VAAYU <b>AIRLINES</b>
+          </span>
+        </button>
 
-      {/* HERO SECTION */}
-
-      <section className="hero" id="home">
-        <div className="hero-content">
-          <p className="hero-small">
-            ✈ YOUR JOURNEY STARTS HERE
-          </p>
-
-          <h1>
-            Welcome to
-            <span> Your Airline</span>
-          </h1>
-
-          <p className="hero-description">
-            Search, book and manage your flights
-            with a smarter travel experience.
-          </p>
-        </div>
-
-        {/* FLIGHT SEARCH CARD */}
-
-        <div className="flight-search-card" id="book">
-          <div className="search-title">
-            <h2>Find Your Flight</h2>
-
-            <p>
-              Search available flights and start your journey.
-            </p>
-          </div>
-
-          <div className="search-fields">
-
-            {/* FROM */}
-
-            <div className="input-group airport-input-group">
-              <label htmlFor="origin">FROM</label>
-
-              <input
-                id="origin"
-                type="text"
-                value={from}
-                autoComplete="off"
-                onFocus={() => {
-                  if (from.trim() && !selectedOrigin) {
-                    setShowFromSuggestions(true);
-                  }
-                }}
-                onChange={(e) => {
-                  setFrom(e.target.value);
-                  setSelectedOrigin(null);
-                  setFlights([]);
-                  setFlightError("");
-                }}
-                placeholder="Enter departure city"
-              />
-
-              {renderAirportSuggestions(
-                fromSuggestions,
-                showFromSuggestions,
-                loadingFrom,
-                selectOrigin
-              )}
-            </div>
-
-            {/* SWAP */}
-
+        <nav className="navigation" aria-label="Main navigation">
+          {navItems.map(([key, label]) => (
             <button
+              key={key}
               type="button"
-              className="swap"
-              onClick={swapLocations}
-              aria-label="Swap origin and destination"
-              title="Swap locations"
+              className={
+                page === key
+                  ? "nav-link active"
+                  : "nav-link"
+              }
+              onClick={() => goTo(key)}
             >
-              ⇄
+              {label}
             </button>
+          ))}
+        </nav>
 
-            {/* TO */}
+      </header>
 
-            <div className="input-group airport-input-group">
-              <label htmlFor="destination">TO</label>
+      {/* MAIN CONTENT */}
 
-              <input
-                id="destination"
-                type="text"
-                value={to}
-                autoComplete="off"
-                onFocus={() => {
-                  if (to.trim() && !selectedDestination) {
-                    setShowToSuggestions(true);
-                  }
-                }}
-                onChange={(e) => {
-                  setTo(e.target.value);
-                  setSelectedDestination(null);
-                  setFlights([]);
-                  setFlightError("");
-                }}
-                placeholder="Enter destination city"
-              />
+      <main className="main">
 
-              {renderAirportSuggestions(
-                toSuggestions,
-                showToSuggestions,
-                loadingTo,
-                selectDestination
-              )}
-            </div>
+        {/* HOME PAGE */}
 
-            {/* DATE */}
+        {page === "home" && (
+          <>
 
-            <div className="input-group">
-              <label htmlFor="travel-date">DATE</label>
+            <section className="welcome">
 
-              <input
-                id="travel-date"
-                type="date"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                min={new Date().toISOString().split("T")[0]}
-              />
-            </div>
-          </div>
+              <span className="eyebrow">
+                WELCOME TO VAAYU AIRLINES
+              </span>
 
-          {/* SEARCH BUTTON */}
+              <h1>Your journey starts here.</h1>
 
-          <button
-            type="button"
-            className="search-button"
-            onClick={searchFlights}
-            disabled={loadingFlights}
-          >
-            {loadingFlights ? "Searching..." : "Search Flights →"}
-          </button>
-        </div>
-      </section>
+              <p>
+                Search flights, book tickets and manage your
+                travel in one simple place.
+              </p>
 
-      {/* FLIGHT RESULTS */}
+              <div className="welcome-actions">
 
-      <section className="flight-results-section" id="flights">
+                <button
+                  className="button primary"
+                  onClick={() => goTo("search")}
+                >
+                  Search Flights
+                </button>
 
-        {loadingFlights && (
-          <div className="flight-results-message">
-            <h2>Searching flights...</h2>
+                <button
+                  className="button secondary"
+                  onClick={() => goTo("booking")}
+                >
+                  Book a Flight
+                </button>
 
-            <p>
-              Finding available flights from{" "}
-              <strong>{from}</strong> to{" "}
-              <strong>{to}</strong>.
-            </p>
-          </div>
-        )}
-
-        {!loadingFlights && flights.length > 0 && (
-          <div className="flight-results">
-            <div className="results-header">
-              <div>
-                <p>AVAILABLE FLIGHTS</p>
-
-                <h2>
-                  {from.toUpperCase()} → {to.toUpperCase()}
-                </h2>
-
-                {date && <span>Travel date: {date}</span>}
               </div>
 
-              <span>{flights.length} flights found</span>
+            </section>
+
+            <section className="quick-links">
+
+              <button
+                className="quick-card"
+                onClick={() => goTo("search")}
+              >
+                <span>✈️</span>
+                <strong>Search Flights</strong>
+                <small>Find flights for your route</small>
+              </button>
+
+              <button
+                className="quick-card"
+                onClick={() => goTo("booking")}
+              >
+                <span>🎫</span>
+                <strong>Book Flight</strong>
+                <small>Start a new reservation</small>
+              </button>
+
+              <button
+                className="quick-card"
+                onClick={() => goTo("history")}
+              >
+                <span>🧳</span>
+                <strong>Booking History</strong>
+                <small>Check your reservation</small>
+              </button>
+
+              <button
+                className="quick-card"
+                onClick={() => goTo("assistant")}
+              >
+                <span>🤖</span>
+                <strong>AI Assistant</strong>
+                <small>Get travel assistance</small>
+              </button>
+
+            </section>
+
+            <section className="section-block">
+
+              <div className="section-heading">
+
+                <div>
+                  <span className="eyebrow">
+                    EXPLORE INDIA
+                  </span>
+
+                  <h2>Popular destinations</h2>
+                </div>
+
+                <button
+                  className="text-button"
+                  onClick={() => goTo("destinations")}
+                >
+                  View all →
+                </button>
+
+              </div>
+
+              <div className="destination-grid">
+
+                {destinations.slice(0, 3).map((place) => (
+                  <button
+                    className="destination-card"
+                    key={place.name}
+                    onClick={() =>
+                      chooseDestination(place.name)
+                    }
+                  >
+                    <span className="destination-emoji">
+                      {place.emoji}
+                    </span>
+
+                    <strong>{place.name}</strong>
+
+                    <small>{place.detail}</small>
+                  </button>
+                ))}
+
+              </div>
+
+            </section>
+
+          </>
+        )}
+
+        {/* OTHER PAGES */}
+
+        {page !== "home" && (
+          <section className="page">
+
+            <div className="page-heading">
+
+              <span className="eyebrow">
+                VAAYU AIRLINES
+              </span>
+
+              <h1>{pageTitles[page][0]}</h1>
+
+              <p>{pageTitles[page][1]}</p>
+
             </div>
 
-            <div className="flight-list">
-              {flights.map((flight, index) => (
-                <div
-                  className="flight-card"
-                  key={`${flight.flight_number || "flight"}-${index}`}
-                >
-                  <div className="flight-header">
-                    <div className="flight-airline-info">
-                      <h3>{flight.airline || "Unknown Airline"}</h3>
+            {/* FLIGHT SEARCH PAGE */}
 
-                      <span className="flight-number">
-                        {flight.flight_number || "N/A"}
+            {page === "search" && (
+              <>
+
+                <section className="panel">
+
+                  <form
+                    className="search-form"
+                    onSubmit={handleSearch}
+                  >
+
+                    <div className="field autocomplete-field">
+
+                      <label htmlFor="origin">FROM</label>
+
+                      <input
+                        id="origin"
+                        type="text"
+                        value={origin}
+                        onChange={(e) =>
+                          handleOriginChange(e.target.value)
+                        }
+                        onFocus={() => {
+                          if (origin.length >= 2) {
+                            fetchCitySuggestions(origin).then(
+                              setOriginSuggestions
+                            );
+                          }
+                        }}
+                        onBlur={() => {
+                          setTimeout(
+                            () => setOriginSuggestions([]),
+                            150
+                          );
+                        }}
+                        placeholder="Departure city"
+                        autoComplete="off"
+                        required
+                      />
+
+                      {originSuggestions.length > 0 && (
+                        <div className="city-suggestions">
+
+                          {originSuggestions.map((item) => (
+                            <button
+                              type="button"
+                              className="city-suggestion"
+                              key={item.city}
+                              onMouseDown={(e) =>
+                                e.preventDefault()
+                              }
+                              onClick={() =>
+                                selectOriginCity(item.city)
+                              }
+                            >
+                              <span className="city-suggestion-icon">
+                                📍
+                              </span>
+
+                              <span>{item.city}</span>
+                            </button>
+                          ))}
+
+                        </div>
+                      )}
+
+                    </div>
+
+                    <div className="field autocomplete-field">
+
+                      <label htmlFor="destination">TO</label>
+
+                      <input
+                        id="destination"
+                        type="text"
+                        value={destination}
+                        onChange={(e) =>
+                          handleDestinationChange(e.target.value)
+                        }
+                        onFocus={() => {
+                          if (destination.length >= 2) {
+                            fetchCitySuggestions(destination).then(
+                              setDestinationSuggestions
+                            );
+                          }
+                        }}
+                        onBlur={() => {
+                          setTimeout(
+                            () => setDestinationSuggestions([]),
+                            150
+                          );
+                        }}
+                        placeholder="Destination city"
+                        autoComplete="off"
+                        required
+                      />
+
+                      {destinationSuggestions.length > 0 && (
+                        <div className="city-suggestions">
+
+                          {destinationSuggestions.map((item) => (
+                            <button
+                              type="button"
+                              className="city-suggestion"
+                              key={item.city}
+                              onMouseDown={(e) =>
+                                e.preventDefault()
+                              }
+                              onClick={() =>
+                                selectDestinationCity(item.city)
+                              }
+                            >
+                              <span className="city-suggestion-icon">
+                                📍
+                              </span>
+
+                              <span>{item.city}</span>
+                            </button>
+                          ))}
+
+                        </div>
+                      )}
+
+                    </div>
+
+                    <div className="field">
+
+                      <label htmlFor="travel-date">
+                        TRAVEL DATE
+                      </label>
+
+                      <input
+                        id="travel-date"
+                        type="date"
+                        value={date}
+                        min={new Date().toISOString().slice(0, 10)}
+                        onChange={(e) => {
+                          setDate(e.target.value);
+                          setFlights([]);
+                          setSearchError("");
+                        }}
+                        required
+                      />
+
+                    </div>
+
+                    <button
+                      className="button primary search-button"
+                      type="submit"
+                      disabled={searching}
+                    >
+                      {searching
+                        ? "Searching..."
+                        : "Search Flights"}
+                    </button>
+
+                  </form>
+
+                  {searchError && (
+                    <p className="error" role="alert">
+                      {searchError}
+                    </p>
+                  )}
+
+                </section>
+
+                {/* FLIGHT RESULTS */}
+
+                {searching && (
+                  <div className="empty-state">
+                    <span>✈️</span>
+                    <h3>Searching for available flights...</h3>
+                    <p>Please wait while we find flights for your journey.</p>
+                  </div>
+                )}
+
+                {!searching && flights.length > 0 && (
+                  <section className="results">
+
+                    <div className="results-heading">
+                      <div>
+                        <span className="eyebrow">
+                          SEARCH RESULTS
+                        </span>
+
+                        <h2>
+                          Flights from {origin} to {destination}
+                        </h2>
+
+                        <p>
+                          Travel date: {date}
+                        </p>
+                      </div>
+
+                      <span className="flight-count">
+                        {flights.length} flights found
                       </span>
                     </div>
 
-                    <span className="flight-status">
-                      {flight.status || "Unknown"}
-                    </span>
-                  </div>
+                    {flights.map((flight, index) => {
+                      const flightNumber = getFlightNumber(flight);
+                      const airline = getAirlineName(flight);
+                      const departure = getDepartureTime(flight);
+                      const arrival = getArrivalTime(flight);
 
-                  <div className="flight-route">
+                      const originCity = getOriginCity(flight);
+                      const destinationCity = getDestinationCity(flight);
 
-                    {/* DEPARTURE */}
+                      const flightStatus = getFlightStatus(flight);
 
-                    <div className="airport-section">
-                      <span className="section-label">DEPARTURE</span>
+                      return (
+                        <article
+                          className="flight-card"
+                          key={flight._uniqueId || `${flightNumber}-${index}`}
+                        >
 
-                      <h2>{getAirportCode(flight, "departure")}</h2>
+                          <div className="flight-top">
 
-                      <h4>{getAirportName(flight, "departure")}</h4>
+                            <strong>
+                              ✈ VAAYU AIRLINES
+                            </strong>
 
-                      <p>{getAirportLocation(flight, "departure")}</p>
+                            <span>
+                              {flightNumber}
+                            </span>
 
-                      <p>{formatDateTime(flight.departure_time)}</p>
+                          </div>
 
-                      {flight.departure_terminal && (
-                        <small>
-                          Terminal: {flight.departure_terminal}
-                        </small>
-                      )}
+                          <div className="flight-details">
+                            <span className="airline-name">
+                              {airline}
+                            </span>
+                          </div>
 
-                      {flight.departure_gate && (
-                        <small>Gate: {flight.departure_gate}</small>
-                      )}
+                          {/* FLIGHT STATUS */}
+
+                          <div className="flight-status-row">
+
+                            <span>Flight Status</span>
+
+                            <span
+                              className={`flight-status ${getStatusClass(
+                                flightStatus
+                              )}`}
+                            >
+                              {flightStatus}
+                            </span>
+
+                          </div>
+
+                          {/* FLIGHT ROUTE */}
+
+                          <div className="flight-route">
+
+                            <div className="route-location route-from">
+
+                              <span className="route-label">
+                                FROM
+                              </span>
+
+                              <h3>
+                                {originCity}
+                              </h3>
+
+                              <p>
+                                {getOriginAirport(flight)}
+                              </p>
+
+                              {getOriginCode(flight) && (
+                                <span className="airport-code">
+                                  {getOriginCode(flight)}
+                                </span>
+                              )}
+
+                              <span className="route-time">
+                                {formatTime(departure)}
+                              </span>
+
+                            </div>
+
+                            <div className="route-icon">
+
+                              <span>✈</span>
+
+                              <div className="route-line"></div>
+
+                              <span>→</span>
+
+                            </div>
+
+                            <div className="route-location route-to">
+
+                              <span className="route-label">
+                                TO
+                              </span>
+
+                              <h3>
+                                {destinationCity}
+                              </h3>
+
+                              <p>
+                                {getDestinationAirport(flight)}
+                              </p>
+
+                              {getDestinationCode(flight) && (
+                                <span className="airport-code">
+                                  {getDestinationCode(flight)}
+                                </span>
+                              )}
+
+                              <span className="route-time">
+                                {formatTime(arrival)}
+                              </span>
+
+                            </div>
+
+                          </div>
+
+                          <button
+                            className="button primary"
+                            type="button"
+                            onClick={() => {
+                              const flightMessage =
+                                `I want to book flight ${flightNumber} from ${originCity} to ${destinationCity}. Airline: ${airline}.`;
+
+                              goTo("booking");
+                              sendChat(flightMessage);
+                            }}
+                          >
+                            Continue to booking
+                          </button>
+
+                        </article>
+                      );
+                    })}
+
+                  </section>
+                )}
+
+              </>
+            )}
+
+            {/* BOOKING PAGE */}
+
+            {page === "booking" && (
+              <div className="two-column">
+
+                <section className="panel">
+
+                  <div className="large-icon">🎫</div>
+
+                  <h2>Book with VAAYU AI</h2>
+
+                  <p className="muted">
+                    Our assistant will guide you through flight
+                    selection, passenger details and the booking process.
+                  </p>
+
+                  <ol className="steps">
+                    <li>Choose your flight</li>
+                    <li>Enter passenger details</li>
+                    <li>Complete the payment steps</li>
+                    <li>Receive your booking PNR</li>
+                  </ol>
+
+                  <button
+                    className="button primary full"
+                    onClick={() =>
+                      sendChat("I want to book a flight.")
+                    }
+                  >
+                    Start Booking
+                  </button>
+
+                </section>
+
+                <ChatBox
+                  messages={messages}
+                  text={chatText}
+                  setText={setChatText}
+                  busy={chatBusy}
+                  onSend={sendChat}
+                />
+
+              </div>
+            )}
+
+            {/* BOOKING HISTORY PAGE */}
+
+            {page === "history" && (
+              <div className="two-column">
+
+                <section className="panel">
+
+                  <div className="large-icon">🧳</div>
+
+                  <h2>Find your booking</h2>
+
+                  <p className="muted">
+                    Enter the PNR shown in your confirmation email.
+                  </p>
+
+                  <form
+                    className="stack-form"
+                    onSubmit={lookupBooking}
+                  >
+
+                    <div className="field">
+
+                      <label htmlFor="pnr">
+                        BOOKING REFERENCE / PNR
+                      </label>
+
+                      <input
+                        id="pnr"
+                        value={pnr}
+                        onChange={(e) =>
+                          setPnr(e.target.value.toUpperCase())
+                        }
+                        placeholder="Enter your PNR"
+                        required
+                      />
+
                     </div>
 
-                    <div className="flight-arrow">
-                      <span>✈</span>
-                      <span>→</span>
-                    </div>
+                    <button
+                      className="button primary"
+                      type="submit"
+                      disabled={checkingBooking}
+                    >
+                      {checkingBooking
+                        ? "Checking..."
+                        : "Find Booking"}
+                    </button>
 
-                    {/* ARRIVAL */}
+                  </form>
 
-                    <div className="airport-section">
-                      <span className="section-label">ARRIVAL</span>
+                  {bookingError && (
+                    <p className="error">{bookingError}</p>
+                  )}
 
-                      <h2>{getAirportCode(flight, "arrival")}</h2>
+                </section>
 
-                      <h4>{getAirportName(flight, "arrival")}</h4>
+                <section className="panel booking-details">
 
-                      <p>{getAirportLocation(flight, "arrival")}</p>
+                  {booking ? (
+                    <>
 
-                      <p>{formatDateTime(flight.arrival_time)}</p>
+                      <span className="eyebrow">
+                        BOOKING DETAILS
+                      </span>
 
-                      {flight.arrival_terminal && (
-                        <small>
-                          Terminal: {flight.arrival_terminal}
-                        </small>
-                      )}
+                      <h2>PNR: {booking.pnr || pnr}</h2>
 
-                      {flight.arrival_gate && (
-                        <small>Gate: {flight.arrival_gate}</small>
-                      )}
-                    </div>
-                  </div>
+                      <p>
+                        <b>Passenger:</b>{" "}
+                        {booking.passenger_name ||
+                          booking.name ||
+                          booking.customer ||
+                          "Not available"}
+                      </p>
 
-                  {(flight.arrival_delay > 0 ||
-                    flight.departure_delay > 0 ||
-                    flight.delay > 0) && (
-                    <div className="flight-delay">
-                      {flight.arrival_delay > 0
-                        ? `Arrival delay: ${flight.arrival_delay} minutes`
-                        : flight.departure_delay > 0
-                          ? `Departure delay: ${flight.departure_delay} minutes`
-                          : `Delay: ${flight.delay} minutes`}
+                      <p>
+                        <b>Flight:</b>{" "}
+                        {booking.flight_number ||
+                          booking.flight ||
+                          "Not available"}
+                      </p>
+
+                      <p>
+                        <b>From:</b>{" "}
+                        {booking.origin ||
+                          booking.from ||
+                          "Not available"}
+                      </p>
+
+                      <p>
+                        <b>To:</b>{" "}
+                        {booking.destination ||
+                          booking.to ||
+                          "Not available"}
+                      </p>
+
+                      <p>
+                        <b>Status:</b>{" "}
+                        {booking.status ||
+                          booking.booking_status ||
+                          "Not available"}
+                      </p>
+
+                    </>
+                  ) : (
+                    <div className="empty-state">
+
+                      <span>🎟️</span>
+
+                      <h3>Your booking will appear here</h3>
+
+                      <p>
+                        Search with your PNR to view its details.
+                      </p>
+
                     </div>
                   )}
 
-                  <div className="flight-footer">
-                    <button
-                      type="button"
-                      className="book-flight-btn"
-                      onClick={() => bookFlight(flight)}
-                    >
-                      Book
+                </section>
+
+              </div>
+            )}
+
+            {/* MY TICKETS PAGE */}
+
+            {page === "tickets" && (
+              <>
+                <section className="panel tickets-search-panel">
+                  <form
+                    className="tickets-search-form"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      loadMyTickets();
+                    }}
+                  >
+                    <div className="field">
+                      <label htmlFor="ticket-email">BOOKING EMAIL ADDRESS</label>
+                      <input
+                        id="ticket-email"
+                        type="email"
+                        value={ticketEmail}
+                        onChange={(event) => setTicketEmail(event.target.value)}
+                        placeholder="Enter the email used for booking"
+                        required
+                      />
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="ticket-phone">BOOKING PHONE NUMBER</label>
+                      <input
+                        id="ticket-phone"
+                        type="tel"
+                        value={ticketPhone}
+                        onChange={(event) => setTicketPhone(event.target.value)}
+                        placeholder="Enter the phone used for booking"
+                        required
+                      />
+                    </div>
+
+                    <button className="button primary" type="submit" disabled={ticketsLoading}>
+                      {ticketsLoading ? "Finding Tickets..." : "Find My Tickets"}
                     </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+                  </form>
+
+                  {ticketsError && <p className="error" role="alert">{ticketsError}</p>}
+                </section>
+
+                {tickets.length > 0 && (
+                  <section className="tickets-results">
+                    <div className="results-heading">
+                      <div>
+                        <span className="eyebrow">YOUR RESERVATIONS</span>
+                        <h2>My Flight Tickets</h2>
+                      </div>
+                      <span className="flight-count">{tickets.length} ticket{tickets.length === 1 ? "" : "s"}</span>
+                    </div>
+
+                    {tickets.map((ticket) => {
+                      const status = ticket.booking_status || "Confirmed";
+                      const statusClass = status.toLowerCase() === "cancelled"
+                        ? "ticket-status-cancelled"
+                        : "ticket-status-confirmed";
+
+                      return (
+                        <article className="ticket-card" id={`ticket-${ticket.booking_id}`} key={ticket.booking_id}>
+                          <div className="ticket-header">
+                            <div className="ticket-brand">
+                              <span className="ticket-plane">✈</span>
+                              <span>VAAYU AIRLINES</span>
+                            </div>
+                            <span className={`ticket-status ${statusClass}`}>{status}</span>
+                          </div>
+
+                          <div className="ticket-route">
+                            <div>
+                              <span className="ticket-label">FROM</span>
+                              <h2>{ticket.origin || "Not available"}</h2>
+                            </div>
+                            <span className="ticket-route-symbol">✈ →</span>
+                            <div className="ticket-destination">
+                              <span className="ticket-label">TO</span>
+                              <h2>{ticket.destination || "Not available"}</h2>
+                            </div>
+                          </div>
+
+                          <div className="ticket-divider" />
+
+                          <div className="ticket-grid">
+                            <div className="ticket-field">
+                              <span className="ticket-label">PASSENGER</span>
+                              <strong className="ticket-value">{ticket.passenger_name || "Not available"}</strong>
+                            </div>
+                            <div className="ticket-field">
+                              <span className="ticket-label">PNR</span>
+                              <strong className="ticket-value ticket-pnr">{ticket.pnr || "Not available"}</strong>
+                            </div>
+                            <div className="ticket-field">
+                              <span className="ticket-label">FLIGHT NUMBER</span>
+                              <strong className="ticket-value">{ticket.flight_number || "Not available"}</strong>
+                            </div>
+                            <div className="ticket-field">
+                              <span className="ticket-label">TRAVEL DATE</span>
+                              <strong className="ticket-value">
+                                {ticket.departure_time
+                                  ? new Date(ticket.departure_time).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })
+                                  : "Not available"}
+                              </strong>
+                            </div>
+                            <div className="ticket-field">
+                              <span className="ticket-label">DEPARTURE</span>
+                              <strong className="ticket-value">{ticket.departure_time ? formatTime(ticket.departure_time) : "Not available"}</strong>
+                            </div>
+                            <div className="ticket-field">
+                              <span className="ticket-label">ARRIVAL</span>
+                              <strong className="ticket-value">{ticket.arrival_time ? formatTime(ticket.arrival_time) : "Not available"}</strong>
+                            </div>
+                          </div>
+
+                          <div className="ticket-divider" />
+
+                          <div className="ticket-footer">
+                            <span>Booking confirmation · VAAYU AIRLINES</span>
+                            <span className="ticket-stamp">VAAYU TICKET</span>
+                          </div>
+
+                          <div className="ticket-actions no-print">
+                            <button className="button primary" type="button" onClick={() => printTicket(ticket.booking_id)}>
+                              Print / Download Ticket
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </section>
+                )}
+
+                {ticketsSearched && tickets.length === 0 && !ticketsLoading && (
+                  <section className="panel empty-state">
+                    <span>🎟️</span>
+                    <h3>No tickets found</h3>
+                    <p>Check that you entered the same email address and phone number used when booking.</p>
+                  </section>
+                )}
+              </>
+            )}
+
+            {/* DESTINATIONS PAGE */}
+
+            {page === "destinations" && (
+              <div className="destination-grid all-destinations">
+
+                {destinations.map((place) => (
+                  <button
+                    className="destination-card"
+                    key={place.name}
+                    onClick={() =>
+                      chooseDestination(place.name)
+                    }
+                  >
+                    <span className="destination-emoji">
+                      {place.emoji}
+                    </span>
+
+                    <strong>{place.name}</strong>
+
+                    <small>{place.detail}</small>
+
+                    <span className="text-button">
+                      Search flights →
+                    </span>
+                  </button>
+                ))}
+
+              </div>
+            )}
+
+            {/* AI ASSISTANT PAGE */}
+
+            {page === "assistant" && (
+              <div className="assistant-wrap">
+
+                <ChatBox
+                  messages={messages}
+                  text={chatText}
+                  setText={setChatText}
+                  busy={chatBusy}
+                  onSend={sendChat}
+                />
+
+              </div>
+            )}
+
+          </section>
         )}
 
-        {!loadingFlights &&
-          flights.length === 0 &&
-          flightError && (
-            <div className="flight-results-message">
-              <h2>No flights found</h2>
-              <p>{flightError}</p>
-            </div>
-          )}
-
-        {!loadingFlights &&
-          flights.length === 0 &&
-          !flightError && (
-            <div className="no-flight-results">
-              <p>
-                Enter your origin and destination above to search flights.
-              </p>
-            </div>
-          )}
-      </section>
-
-      {/* AI ASSISTANT */}
-
-      <section className="ai-section">
-        <div className="ai-icon">✨</div>
-
-        <h2>Your AI Travel Assistant</h2>
-
-        <p>
-          Ask about flights, baggage, refunds,
-          cancellation, check-in and more.
-        </p>
-
-        <button
-          type="button"
-          className="ai-main-button"
-          onClick={() => setShowChat(true)}
-        >
-          Open Assistant
-        </button>
-      </section>
-
-      {/* POPULAR DESTINATIONS */}
-
-      <section className="destinations">
-        <div className="section-heading">
-          <p>EXPLORE INDIA</p>
-          <h2>Popular Destinations</h2>
-        </div>
-
-        <div className="destination-grid">
-          <div className="destination-card">
-            <div className="destination-image hyderabad">
-              HYDERABAD
-            </div>
-            <div className="destination-info">
-              <h3>Hyderabad</h3>
-              <p>City of Pearls</p>
-            </div>
-          </div>
-
-          <div className="destination-card">
-            <div className="destination-image mumbai">
-              MUMBAI
-            </div>
-            <div className="destination-info">
-              <h3>Mumbai</h3>
-              <p>City of Dreams</p>
-            </div>
-          </div>
-
-          <div className="destination-card">
-            <div className="destination-image delhi">
-              DELHI
-            </div>
-            <div className="destination-info">
-              <h3>Delhi</h3>
-              <p>Heart of India</p>
-            </div>
-          </div>
-
-          <div className="destination-card">
-            <div className="destination-image goa">
-              GOA
-            </div>
-            <div className="destination-info">
-              <h3>Goa</h3>
-              <p>Beach Paradise</p>
-            </div>
-          </div>
-        </div>
-      </section>
+      </main>
 
       {/* FOOTER */}
 
-      <footer>
-        <div className="footer-logo">✈ VAAYU</div>
+      <footer className="footer">
 
-        <p>Smart travel powered by AI.</p>
+        <div className="footer-brand">
 
-        <p className="copyright">
-          © 2026 Airline. All rights reserved.
-        </p>
+          <img
+            src="/vaayu-logo.png"
+            alt="VAAYU Logo"
+          />
+
+          <span>VAAYU AIRLINES</span>
+
+        </div>
+
+        <span>
+          Making every journey simple and comfortable.
+        </span>
+
+        <small>
+          © {new Date().getFullYear()} VAAYU AIRLINES
+        </small>
+
       </footer>
 
-      {/* AI CHAT WINDOW */}
-
-      {showChat && (
-        <div className="chat-overlay">
-          <div className="chat-window">
-
-            <div className="chat-header">
-              <div>
-                <strong>✨ AI Travel Assistant</strong>
-                <span>Online</span>
-              </div>
-
-              <button
-                type="button"
-                aria-label="Close chat"
-                onClick={() => setShowChat(false)}
-              >
-                ×
-              </button>
-            </div>
-
-            <div className="chat-body" ref={chatBodyRef}>
-              {chatMessages.length === 0 && (
-                <div className="welcome-message">
-                  <h3>Hello! 👋</h3>
-
-                  <p>How can I help you today?</p>
-
-                  <div className="quick-questions">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        sendMessage("Find flights from Hyderabad to Delhi")
-                      }
-                    >
-                      Find flights
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        sendMessage("What is the baggage policy?")
-                      }
-                    >
-                      Baggage policy
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        sendMessage("What is the cancellation policy?")
-                      }
-                    >
-                      Cancellation
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {chatMessages.map((chat, index) => (
-                <div
-                  key={index}
-                  className={
-                    chat.sender === "user"
-                      ? "message user-message"
-                      : "message ai-message"
-                  }
-                >
-                  {chat.text}
-                </div>
-              ))}
-
-              {sendingMessage && (
-                <div className="message ai-message">
-                  Typing...
-                </div>
-              )}
-            </div>
-
-            <div className="chat-input-area">
-              <input
-                type="text"
-                placeholder="Ask something..."
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") sendMessage();
-                }}
-              />
-
-              <button
-                type="button"
-                onClick={() => sendMessage()}
-                disabled={sendingMessage || !message.trim()}
-              >
-                ➤
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
 
-export default App;
+// ==========================================
+// CHAT BOX COMPONENT
+// ==========================================
+
+function ChatBox({
+  messages,
+  text,
+  setText,
+  busy,
+  onSend,
+}) {
+  return (
+    <section className="panel chat-panel">
+
+      <div className="chat-heading">
+
+        <span className="chat-icon">✦</span>
+
+        <div>
+          <strong>VAAYU AI Assistant</strong>
+          <small>Here to help with your journey</small>
+        </div>
+
+      </div>
+
+      <div className="chat-messages">
+
+        {messages.map((message, index) => (
+          <div
+            key={index}
+            className={`chat-message ${message.role}`}
+          >
+            {message.text}
+          </div>
+        ))}
+
+        {busy && (
+          <div className="chat-message assistant">
+            VAAYU AI is typing...
+          </div>
+        )}
+
+      </div>
+
+      <div className="suggestions">
+
+        <button
+          type="button"
+          onClick={() =>
+            onSend("Search flights from Hyderabad to Mumbai")
+          }
+        >
+          Search flights
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            onSend("I want to book a flight")
+          }
+        >
+          Book a flight
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            onSend("How can I check my booking?")
+          }
+        >
+          Check booking
+        </button>
+
+      </div>
+
+      <form
+        className="chat-input"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSend();
+        }}
+      >
+
+        <input
+          value={text}
+          onChange={(event) =>
+            setText(event.target.value)
+          }
+          placeholder="Type your message..."
+          disabled={busy}
+        />
+
+        <button
+          type="submit"
+          disabled={!text.trim() || busy}
+        >
+          Send
+        </button>
+
+      </form>
+
+    </section>
+  );
+}

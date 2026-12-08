@@ -138,7 +138,7 @@ def create_booking(name, email, phone, flight_id):
     try:
 
         response = requests.post(
-            "https://airport11.app.n8n.cloud/webhook/booking-email",
+            "https://vaaayu013.app.n8n.cloud/webhook/booking-email",
             json={
                 "email": booking["email"],
                 "passenger_name": booking["name"],
@@ -150,7 +150,7 @@ def create_booking(name, email, phone, flight_id):
             },
             timeout=10
         )
-
+        response.raise_for_status()
         print(
             "Booking email notification sent:",
             response.status_code
@@ -168,18 +168,17 @@ def create_booking(name, email, phone, flight_id):
 # CANCEL BOOKING
 # --------------------------------
 
-def cancel_booking(pnr):
 
+def cancel_booking(pnr):
     """
-    Cancel a booking using its PNR.
+    Cancel a booking using its PNR and send
+    a VAAYU AIRLINES cancellation email through n8n.
     """
 
     connection = sqlite3.connect(DATABASE)
     connection.row_factory = sqlite3.Row
-
     cursor = connection.cursor()
 
-    # Check whether booking exists
     cursor.execute(
         """
         SELECT *
@@ -192,22 +191,37 @@ def cancel_booking(pnr):
     booking = cursor.fetchone()
 
     if booking is None:
-
         connection.close()
-
         return None
 
-    # Check whether already cancelled
     if booking["booking_status"] == "Cancelled":
-
         connection.close()
-
         return {
             "pnr": pnr,
             "status": "Already Cancelled"
         }
 
-    # Update booking status
+    cursor.execute(
+        """
+        SELECT
+            b.pnr,
+            c.name,
+            c.email,
+            f.flight_number,
+            f.origin,
+            f.destination
+        FROM bookings b
+        JOIN customers c
+            ON b.customer_id = c.customer_id
+        JOIN flights f
+            ON b.flight_id = f.flight_id
+        WHERE b.pnr = ?
+        """,
+        (pnr,)
+    )
+
+    booking_details = cursor.fetchone()
+
     cursor.execute(
         """
         UPDATE bookings
@@ -220,42 +234,10 @@ def cancel_booking(pnr):
     connection.commit()
     connection.close()
 
-
-    # Send cancellation email through n8n
-    try:
-
-        connection = sqlite3.connect(DATABASE)
-        connection.row_factory = sqlite3.Row
-
-        cursor = connection.cursor()
-
-        cursor.execute(
-            """
-            SELECT
-                b.pnr,
-                c.name,
-                c.email,
-                f.flight_number,
-                f.origin,
-                f.destination
-            FROM bookings b
-            JOIN customers c
-                ON b.customer_id = c.customer_id
-            JOIN flights f
-                ON b.flight_id = f.flight_id
-            WHERE b.pnr = ?
-            """,
-            (pnr,)
-        )
-
-        booking_details = cursor.fetchone()
-
-        connection.close()
-
-        if booking_details:
-
+    if booking_details:
+        try:
             response = requests.post(
-                "https://airport11.app.n8n.cloud/webhook/booking-email",
+                "https://vaaayu013.app.n8n.cloud/webhook/booking-cancelled",
                 json={
                     "email": booking_details["email"],
                     "passenger_name": booking_details["name"],
@@ -263,28 +245,30 @@ def cancel_booking(pnr):
                     "flight_number": booking_details["flight_number"],
                     "origin": booking_details["origin"],
                     "destination": booking_details["destination"],
-                    "booking_status": "Cancelled"
+                    "booking_status": "Cancelled",
+                    "refund_status": "Not available"
                 },
-                timeout=10
+                timeout=15
             )
 
+            response.raise_for_status()
+
             print(
-                "Cancellation email notification sent:",
+                "VAAYU AIRLINES cancellation email sent:",
                 response.status_code
             )
 
-    except Exception as e:
-
-        print(
-            "Cancellation email notification failed:",
-            e
-        )
-
+        except requests.RequestException as e:
+            print(
+                "VAAYU AIRLINES cancellation email failed:",
+                e
+            )
 
     return {
         "pnr": pnr,
         "status": "Cancelled"
     }
+
 
 
 # --------------------------------
@@ -474,19 +458,14 @@ def check_refund(pnr):
 # GET OR CREATE FLIGHT
 # --------------------------------
 
+
 def get_or_create_flight(flight):
-    """
-    Find the selected flight in SQLite.
-    If it does not exist, create it.
-    """
 
     connection = sqlite3.connect(DATABASE)
     connection.row_factory = sqlite3.Row
 
     cursor = connection.cursor()
 
-
-    # Check whether flight already exists
     cursor.execute(
         """
         SELECT *
@@ -498,15 +477,10 @@ def get_or_create_flight(flight):
 
     existing_flight = cursor.fetchone()
 
-
     if existing_flight:
-
         connection.close()
-
         return dict(existing_flight)
 
-
-    # Create flight if it does not exist
     cursor.execute(
         """
         INSERT INTO flights
@@ -521,8 +495,8 @@ def get_or_create_flight(flight):
         """,
         (
             flight["flight_number"],
-            flight["origin"],
-            flight["destination"],
+            flight.get("origin_city") or flight["origin"],
+            flight.get("destination_city") or flight["destination"],
             flight["departure_time"],
             flight["arrival_time"]
         )
@@ -531,18 +505,17 @@ def get_or_create_flight(flight):
     flight_id = cursor.lastrowid
 
     connection.commit()
-
     connection.close()
-
 
     return {
         "flight_id": flight_id,
         "flight_number": flight["flight_number"],
-        "origin": flight["origin"],
-        "destination": flight["destination"],
+        "origin": flight.get("origin_city") or flight["origin"],
+        "destination": flight.get("destination_city") or flight["destination"],
         "departure_time": flight["departure_time"],
         "arrival_time": flight["arrival_time"]
     }
+
 
 # --------------------------------
 # TEST PAYMENT TOOL
