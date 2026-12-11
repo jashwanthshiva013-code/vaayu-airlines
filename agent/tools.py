@@ -2,8 +2,20 @@ import sqlite3
 import requests
 from flight_api.flight_service import search_flights
 from payment.payment_service import make_test_payment
+from ticket_service import send_booking_ticket_email
 
 DATABASE = "airline.db"
+
+
+def ensure_passenger_name_column(connection):
+    """Add per-booking passenger names safely to existing databases."""
+    columns = {
+        row[1] for row in connection.execute("PRAGMA table_info(bookings)").fetchall()
+    }
+    if "passenger_name" not in columns:
+        connection.execute("ALTER TABLE bookings ADD COLUMN passenger_name TEXT")
+        connection.commit()
+
 
 # --------------------------------
 # CREATE BOOKING
@@ -20,6 +32,7 @@ def create_booking(name, email, phone, flight_id):
 
     connection = sqlite3.connect(DATABASE)
     connection.row_factory = sqlite3.Row
+    ensure_passenger_name_column(connection)
 
     cursor = connection.cursor()
 
@@ -101,15 +114,17 @@ def create_booking(name, email, phone, flight_id):
             customer_id,
             flight_id,
             booking_status,
-            pnr
+            pnr,
+            passenger_name
         )
-        VALUES (?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?)
         """,
         (
             customer_id,
             flight_id,
             "Confirmed",
-            pnr
+            pnr,
+            name
         )
     )
 
@@ -134,34 +149,12 @@ def create_booking(name, email, phone, flight_id):
         "booking_status": "Confirmed"
     }
 
-    # Send confirmation email through n8n
+    # Generate the PDF ticket and send it to the passenger through n8n.
     try:
-
-        response = requests.post(
-            "https://vaaayu013.app.n8n.cloud/webhook/booking-email",
-            json={
-                "email": booking["email"],
-                "passenger_name": booking["name"],
-                "pnr": booking["pnr"],
-                "flight_number": booking["flight_number"],
-                "origin": booking["origin"],
-                "destination": booking["destination"],
-                "booking_status": booking["booking_status"]
-            },
-            timeout=10
-        )
-        response.raise_for_status()
-        print(
-            "Booking email notification sent:",
-            response.status_code
-        )
-
+        email_result = send_booking_ticket_email(booking)
+        print("Booking ticket email result:", email_result)
     except Exception as e:
-
-        print(
-            "Booking email notification failed:",
-            e
-        )
+        print("Booking ticket email failed:", e)
 
     return booking
 # --------------------------------
@@ -205,7 +198,7 @@ def cancel_booking(pnr):
         """
         SELECT
             b.pnr,
-            c.name,
+            COALESCE(NULLIF(TRIM(b.passenger_name), ''), c.name) AS name,
             c.email,
             f.flight_number,
             f.origin,
@@ -359,7 +352,7 @@ def check_booking(pnr):
             b.booking_id,
             b.pnr,
             b.booking_status,
-            c.name,
+            COALESCE(NULLIF(TRIM(b.passenger_name), ''), c.name) AS name,
             c.email,
             c.phone,
             f.flight_number,
@@ -556,7 +549,8 @@ def create_pending_booking(
     flight_id
 ):
 
-    connection = sqlite3.connect("airline.db")
+    connection = sqlite3.connect(DATABASE)
+    ensure_passenger_name_column(connection)
     cursor = connection.cursor()
 
     # Find existing customer
@@ -590,12 +584,13 @@ def create_pending_booking(
     # Create pending booking
     cursor.execute("""
     INSERT INTO bookings
-    (customer_id, flight_id, booking_status)
-    VALUES (?, ?, ?)
+    (customer_id, flight_id, booking_status, passenger_name)
+    VALUES (?, ?, ?, ?)
     """, (
         customer_id,
         flight_id,
-        "Pending Payment"
+        "Pending Payment",
+        name
     ))
 
 

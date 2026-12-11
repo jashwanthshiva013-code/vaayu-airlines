@@ -159,7 +159,12 @@ def initialize_booking_from_website(message):
 
     flight_number = match.group(1).strip().upper()
     origin = match.group(2).strip()
-    destination = match.group(3).strip()
+    destination = re.split(
+        r"\s*[.!?,;]\s*(?:airline|flight\s*number)\s*:",
+        match.group(3).strip(),
+        maxsplit=1,
+        flags=re.IGNORECASE
+    )[0].strip().rstrip(".!?,;")
 
     print("Website booking request detected")
     print("Flight:", flight_number)
@@ -178,11 +183,16 @@ def initialize_booking_from_website(message):
     selected_flight = None
 
     # Try to find exact flight number
-    for flight in external_flights:
+    if not isinstance(external_flights, list):
+        external_flights = []
 
-        current_number = (
+    for flight in external_flights:
+        if not isinstance(flight, dict):
+            continue
+
+        current_number = str(
             flight.get("flight_number") or ""
-        ).upper()
+        ).strip().upper()
 
         if current_number == flight_number:
 

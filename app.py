@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 from mongodb_connection import connect_mongodb
 from agent.agent import run_agent, booking_state
 from rag.rag_pipeline import ask_rag
-from datetime import datetime
+from datetime import datetime, timedelta
 import uuid
 import airportsdata
 import os
@@ -13,6 +13,7 @@ import random
 import string
 import re
 import requests
+from ticket_service import send_booking_ticket_email
 
 
 # ============================================================
@@ -44,6 +45,15 @@ DATABASE = "airline.db"
 def get_db_connection():
     connection = sqlite3.connect(DATABASE)
     connection.row_factory = sqlite3.Row
+
+    # Store the passenger name per booking, without changing customer records.
+    columns = {
+        row[1] for row in connection.execute("PRAGMA table_info(bookings)").fetchall()
+    }
+    if "passenger_name" not in columns:
+        connection.execute("ALTER TABLE bookings ADD COLUMN passenger_name TEXT")
+        connection.commit()
+
     return connection
 
 
@@ -70,6 +80,7 @@ try:
     print("Airport database loaded:", len(AIRPORT_DATABASE), "airports")
     print("Indian airports loaded:", len(INDIAN_AIRPORTS))
     print("Indian cities loaded:", len(INDIAN_CITIES))
+    print("VAAYU CHAT BOOKING ROUTER: ACTIVE")
 
 except Exception as error:
     print("Airport database loading failed:", error)
@@ -234,7 +245,7 @@ def find_booking_by_pnr(pnr):
                 bookings.booking_id,
                 bookings.pnr,
                 bookings.booking_date,
-                customers.name,
+                COALESCE(NULLIF(TRIM(bookings.passenger_name), ''), customers.name) AS name,
                 customers.email,
                 customers.phone,
                 flights.flight_number,
@@ -377,6 +388,18 @@ def extract_route(message):
     )
 
     match = re.search(pattern, message, re.IGNORECASE)
+
+    # Fallback parser for common chatbot commands such as:
+    # "I want to book flight 6E108 from Hyderabad to Chandigarh. Airline: IndiGo."
+    if not match:
+        match = re.search(
+            r"\bfrom\s+(?P<origin>.+?)\s+\bto\s+"
+            r"(?P<destination>.+?)"
+            r"(?=\s*(?:[.!?,;]\s*)?(?:airline|flight\s*number)\s*:|[.!?]?\s*$)",
+            message,
+            re.IGNORECASE
+        )
+
     if not match:
         return None, None
 
@@ -425,21 +448,296 @@ def flights():
 
 
 # ============================================================
-# SEARCH REAL-TIME FLIGHTS
+# FLIGHT SEARCH HELPERS
+# ============================================================
+
+def _route_iata(value):
+    """Resolve city names, IATA codes and common airport-name labels."""
+    text = clean_city_name(value).strip()
+    if not text:
+        return None
+
+    code = city_to_iata(text)
+    if code:
+        return code.upper()
+
+    upper = text.upper()
+    if re.fullmatch(r"[A-Z]{3}", upper) and upper in AIRPORT_DATABASE:
+        return upper
+
+    normalized = re.sub(r"[^a-z0-9 ]+", " ", text.casefold())
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+
+    airport_aliases = {
+        "rajiv gandhi": "HYD",
+        "hyderabad airport": "HYD",
+        "chhatrapati shivaji": "BOM",
+        "sahar international": "BOM",
+        "mumbai airport": "BOM",
+        "indira gandhi": "DEL",
+        "delhi airport": "DEL",
+        "kempegowda": "BLR",
+        "bengaluru airport": "BLR",
+        "chennai international": "MAA",
+        "madras airport": "MAA",
+        "netaji subhas": "CCU",
+        "kolkata airport": "CCU",
+    }
+    for alias, iata in airport_aliases.items():
+        if alias in normalized:
+            return iata
+
+    for iata, airport in AIRPORT_DATABASE.items():
+        airport_name = str(airport.get("name") or "").casefold()
+        airport_city = str(airport.get("city") or "").casefold()
+        if normalized == airport_name or normalized == airport_city:
+            return str(iata).upper()
+
+    return None
+
+
+def _local_flights_for_route(origin, destination, travel_date=None):
+    """Search VAAYU's SQLite flights table before using an external API."""
+    origin_code = _route_iata(origin)
+    destination_code = _route_iata(destination)
+    origin_text = clean_city_name(origin).casefold()
+    destination_text = clean_city_name(destination).casefold()
+
+    connection = get_db_connection()
+    try:
+        rows = connection.execute("SELECT * FROM flights").fetchall()
+    finally:
+        connection.close()
+
+    results = []
+    for row in rows:
+        flight = dict(row)
+        db_origin = str(flight.get("origin") or "").strip()
+        db_destination = str(flight.get("destination") or "").strip()
+
+        db_origin_code = _route_iata(db_origin)
+        db_destination_code = _route_iata(db_destination)
+
+        origin_matches = (
+            (origin_code and db_origin_code == origin_code)
+            or db_origin.casefold() == origin_text
+        )
+        destination_matches = (
+            (destination_code and db_destination_code == destination_code)
+            or db_destination.casefold() == destination_text
+        )
+
+        if not (origin_matches and destination_matches):
+            continue
+
+        departure = str(flight.get("departure_time") or "")
+        if travel_date and not departure.startswith(travel_date):
+            continue
+
+        flight["origin_iata"] = db_origin_code or origin_code or ""
+        flight["destination_iata"] = db_destination_code or destination_code or ""
+        flight["origin_city"] = (
+            AIRPORT_DATABASE.get(flight["origin_iata"], {}).get("city")
+            or db_origin
+        )
+        flight["destination_city"] = (
+            AIRPORT_DATABASE.get(flight["destination_iata"], {}).get("city")
+            or db_destination
+        )
+        flight["airline"] = flight.get("airline") or "VAAYU AIRLINES"
+        flight["status"] = flight.get("status") or "Available"
+        results.append(flight)
+
+    results.sort(key=lambda item: str(item.get("departure_time") or "9999"))
+    return results
+
+
+def ensure_demo_flight_schema():
+    """Add a demo marker without recreating or deleting any existing tables."""
+    connection = get_db_connection()
+    try:
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(flights)").fetchall()
+        }
+        if "is_demo" not in columns:
+            connection.execute(
+                "ALTER TABLE flights ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0"
+            )
+            connection.commit()
+    finally:
+        connection.close()
+
+
+def create_demo_flights(origin, destination, travel_date):
+    """Create deterministic, clearly marked, bookable demo flights for one route/date."""
+    if not travel_date:
+        return []
+
+    try:
+        travel_day = datetime.strptime(travel_date, "%Y-%m-%d").date()
+    except ValueError:
+        return []
+
+    if travel_day < datetime.now().date():
+        return []
+
+    ensure_demo_flight_schema()
+
+    origin_name = clean_city_name(origin)
+    destination_name = clean_city_name(destination)
+    origin_code = _route_iata(origin) or re.sub(r"[^A-Z]", "", origin.upper())[:3]
+    destination_code = _route_iata(destination) or re.sub(r"[^A-Z]", "", destination.upper())[:3]
+    if not origin_name or not destination_name or not origin_code or not destination_code:
+        return []
+
+    schedule = [("06:30", 105), ("12:15", 120), ("18:45", 130)]
+    connection = get_db_connection()
+    try:
+        # IMMEDIATE serializes concurrent requests, so the same search cannot
+        # insert duplicate demo rows at the same time.
+        connection.execute("BEGIN IMMEDIATE")
+        for index, (departure_clock, duration_minutes) in enumerate(schedule, start=1):
+            flight_number = (
+                f"DM{origin_code}{destination_code}{travel_day.strftime('%y%m%d')}{index:02d}"
+            )
+            departure_dt = datetime.strptime(
+                f"{travel_date} {departure_clock}", "%Y-%m-%d %H:%M"
+            )
+            arrival_dt = departure_dt + timedelta(minutes=duration_minutes)
+            departure_value = departure_dt.strftime("%Y-%m-%dT%H:%M:%S") + "+05:30"
+            arrival_value = arrival_dt.strftime("%Y-%m-%dT%H:%M:%S") + "+05:30"
+
+            existing = connection.execute(
+                "SELECT flight_id FROM flights WHERE UPPER(flight_number) = UPPER(?) LIMIT 1",
+                (flight_number,)
+            ).fetchone()
+            if existing is None:
+                connection.execute(
+                    """
+                    INSERT INTO flights
+                        (flight_number, origin, destination, departure_time, arrival_time, is_demo)
+                    VALUES (?, ?, ?, ?, ?, 1)
+                    """,
+                    (
+                        flight_number,
+                        origin_name,
+                        destination_name,
+                        departure_value,
+                        arrival_value
+                    )
+                )
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+    results = _local_flights_for_route(origin_name, destination_name, travel_date)
+    for flight in results:
+        flight["is_demo"] = bool(flight.get("is_demo", 0))
+        if flight["is_demo"]:
+            flight["airline"] = "VAAYU AIRLINES (DEMO)"
+            flight["status"] = "Demo Schedule"
+            flight["demo_notice"] = "Simulated schedule only — not real airline availability."
+    return results
+
+
+# ============================================================
+# SEARCH FLIGHTS
 # ============================================================
 
 @app.route("/search-flights")
 def search_flights_api():
     origin = request.args.get("origin", "").strip()
     destination = request.args.get("destination", "").strip()
+    travel_date = request.args.get("date", "").strip()
 
     if not origin or not destination:
         return jsonify({"error": "Origin and destination are required."}), 400
 
+    if travel_date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", travel_date):
+        return jsonify({"error": "Travel date must use YYYY-MM-DD format."}), 400
+
+    if travel_date:
+        try:
+            datetime.strptime(travel_date, "%Y-%m-%d")
+        except ValueError:
+            return jsonify({"error": "Please enter a valid travel date."}), 400
+
     try:
-        from flight_api.flight_service import search_flights
-        results = search_flights(origin, destination)
-        return jsonify(results)
+        # 1. Ask Aviationstack first so existing SQLite records cannot hide
+        # genuine API results. The current /flights endpoint provides live/
+        # current flight data; it is not a future-date timetable endpoint.
+        try:
+            from flight_api.flight_service import search_flights
+            external_results = search_flights(origin, destination)
+        except Exception as api_error:
+            app.logger.warning("Aviationstack request failed: %s", api_error)
+            external_results = []
+
+        if isinstance(external_results, dict) and external_results.get("error"):
+            app.logger.warning(
+                "Aviationstack returned an error: %s",
+                external_results["error"]
+            )
+            external_results = []
+
+        if not isinstance(external_results, list):
+            external_results = []
+
+        # If a travel date was supplied, only accept API records whose
+        # departure timestamp explicitly matches that date. Do not treat
+        # undated live records as flights for a different/future date.
+        if travel_date:
+            external_results = [
+                item for item in external_results
+                if isinstance(item, dict)
+                and str(item.get("departure_time") or "").startswith(travel_date)
+            ]
+
+        if external_results:
+            for item in external_results:
+                item["source"] = "Aviationstack"
+                item["is_demo"] = False
+
+            app.logger.info(
+                "Returning %s real Aviationstack flights for %s -> %s",
+                len(external_results), origin, destination
+            )
+            return jsonify(external_results)
+
+        # 2. If Aviationstack has no matching result, use existing VAAYU
+        # database flights. Keep the date filter for date-specific searches.
+        local_results = _local_flights_for_route(
+            origin, destination, travel_date or None
+        )
+
+        if local_results:
+            for item in local_results:
+                item["source"] = (
+                    "VAAYU DEMO DATABASE"
+                    if bool(item.get("is_demo", 0))
+                    else "VAAYU DATABASE"
+                )
+                item["is_demo"] = bool(item.get("is_demo", 0))
+
+            app.logger.info(
+                "Returning %s local fallback flights for %s -> %s",
+                len(local_results), origin, destination
+            )
+            return jsonify(local_results)
+
+        # 3. Keep the existing bookable demo fallback as the final option.
+        demo_results = create_demo_flights(origin, destination, travel_date)
+        if demo_results:
+            app.logger.info(
+                "Returning %s clearly marked demo flights for %s -> %s on %s",
+                len(demo_results), origin, destination, travel_date
+            )
+        return jsonify(demo_results)
+
     except Exception as error:
         app.logger.exception("Flight search error")
         return jsonify({"error": str(error)}), 500
@@ -563,7 +861,7 @@ def flight_monitor():
             SELECT
                 bookings.booking_id,
                 bookings.pnr,
-                customers.name AS passenger_name,
+                COALESCE(NULLIF(TRIM(bookings.passenger_name), ''), customers.name) AS passenger_name,
                 customers.email,
                 flights.flight_number,
                 flights.origin,
@@ -667,30 +965,39 @@ def create_booking():
         if flight is None:
             return jsonify({"error": "Flight not found"}), 404
 
+        passenger_name = str(data.get("passenger_name") or customer["name"]).strip()
+        if not passenger_name:
+            return jsonify({"error": "Passenger name is required."}), 400
+
         pnr = generate_pnr()
         booking_date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
         cursor = connection.execute(
             """
             INSERT INTO bookings
-                (customer_id, flight_id, booking_status, pnr, booking_date)
-            VALUES (?, ?, ?, ?, ?)
+                (customer_id, flight_id, booking_status, pnr, booking_date, passenger_name)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (customer_id, flight_id, "Confirmed", pnr, booking_date)
+            (customer_id, flight_id, "Confirmed", pnr, booking_date, passenger_name)
         )
         booking_id = cursor.lastrowid
         connection.commit()
 
-        booking = connection.execute(
+        booking_row = connection.execute(
             """
             SELECT
                 bookings.booking_id,
                 bookings.pnr,
-                customers.name,
+                bookings.booking_date,
+                bookings.booking_status,
+                COALESCE(NULLIF(TRIM(bookings.passenger_name), ''), customers.name) AS passenger_name,
+                customers.email,
+                customers.phone,
                 flights.flight_number,
                 flights.origin,
                 flights.destination,
-                bookings.booking_status
+                flights.departure_time,
+                flights.arrival_time
             FROM bookings
             JOIN customers
                 ON bookings.customer_id = customers.customer_id
@@ -701,17 +1008,28 @@ def create_booking():
             (booking_id,)
         ).fetchone()
 
-        return jsonify({
-            "booking_id": booking["booking_id"],
-            "pnr": booking["pnr"],
-            "customer": booking["name"],
-            "flight": booking["flight_number"],
-            "from": booking["origin"],
-            "to": booking["destination"],
-            "status": booking["booking_status"]
-        })
+        booking_data = dict(booking_row)
     finally:
         connection.close()
+
+    email_result = {"success": False, "message": "Email was not sent."}
+    try:
+        email_result = send_booking_ticket_email(booking_data)
+    except Exception:
+        app.logger.exception("Could not send booking ticket PDF through n8n")
+
+    return jsonify({
+        "booking_id": booking_data["booking_id"],
+        "pnr": booking_data["pnr"],
+        "customer": booking_data["passenger_name"],
+        "email": booking_data["email"],
+        "flight": booking_data["flight_number"],
+        "from": booking_data["origin"],
+        "to": booking_data["destination"],
+        "status": booking_data["booking_status"],
+        "email_sent": bool(email_result.get("success")),
+        "email_message": email_result.get("message", "Email workflow called.")
+    })
 
 
 # ============================================================
@@ -766,7 +1084,7 @@ def get_my_tickets():
                 b.pnr,
                 b.booking_date,
                 b.booking_status,
-                c.name AS passenger_name,
+                COALESCE(NULLIF(TRIM(b.passenger_name), ''), c.name) AS passenger_name,
                 c.email,
                 c.phone,
                 f.flight_number,
@@ -784,7 +1102,15 @@ def get_my_tickets():
               AND b.pnr IS NOT NULL
               AND TRIM(b.pnr) <> ''
               AND LOWER(b.booking_status) IN ('confirmed', 'cancelled')
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM bookings AS newer
+                  WHERE UPPER(TRIM(newer.pnr)) = UPPER(TRIM(b.pnr))
+                    AND newer.booking_id > b.booking_id
+                    AND newer.customer_id = b.customer_id
+              )
             ORDER BY b.booking_id DESC
+            LIMIT 1
             """,
             (email, phone)
         ).fetchall()
@@ -864,7 +1190,7 @@ def chat():
         # ----------------------------------------------------
 
         flight_match = re.search(
-            r"\b(?:flight\s*)?([A-Z]{1,3}\d{2,5}[A-Z]?)\b",
+            r"\b(?:flight\s*)?([A-Z0-9]{2,3}\d{2,5}[A-Z]?)\b",
             message,
             re.IGNORECASE
         )
@@ -902,7 +1228,7 @@ def chat():
             re.IGNORECASE
         )
 
-        if booking_match:
+        if booking_match and not (origin and destination) and not isinstance(data.get("selected_flight"), dict):
             requested_booking_flight = booking_match.group(1).upper()
             last_flight = session.get("last_searched_flight")
 
@@ -910,20 +1236,12 @@ def chat():
                 last_flight_number = str(last_flight.get("flight_number") or "").upper()
 
                 if last_flight_number == requested_booking_flight:
-                    booking_state.clear()
-                    booking_state["origin"] = last_flight.get("origin")
-                    booking_state["destination"] = last_flight.get("destination")
-                    booking_state["flights"] = [last_flight]
-                    booking_state["selected_flight"] = last_flight
-                    booking_state["step"] = "name"
-
-                    reply = (
-                        f"Great! You selected flight {requested_booking_flight} "
-                        f"from {last_flight.get('origin')} to "
-                        f"{last_flight.get('destination')}.\n\n"
-                        "Please enter the passenger name."
+                    # The last result came from VAAYU's flight search. Reuse it;
+                    # do not require a second database/API lookup before booking.
+                    return send_chat_reply(
+                        message,
+                        start_passenger_details(last_flight)
                     )
-                    return send_chat_reply(message, reply)
 
         # ----------------------------------------------------
         # PNR LOOKUP, REFUND AND STATUS
@@ -962,74 +1280,363 @@ def chat():
                 return send_chat_reply(message, reply)
 
         # ----------------------------------------------------
-        # EXPLICIT FLIGHT BOOKING REQUEST
+        # BOOKING REQUESTS: USE FLIGHT DATA, NOT THE FAQ/RAG BOT
         # ----------------------------------------------------
 
-        is_flight_booking = (
-            requested_flight is not None
-            and origin is not None
-            and destination is not None
-            and any(word in message_lower for word in ("book", "booking", "reserve"))
+        selected_flight_payload = data.get("selected_flight")
+        booking_intent = bool(
+            re.search(
+                r"\b(?:book|booking|reserve|reservation)\b|continue\s+to\s+booking",
+                message_lower,
+                re.IGNORECASE
+            )
         )
 
-        if is_flight_booking:
+        def route_matches(flight_data, requested_origin, requested_destination):
+            saved_origin = (
+                flight_data.get("origin_city")
+                or flight_data.get("origin")
+                or flight_data.get("from")
+                or ""
+            )
+            saved_destination = (
+                flight_data.get("destination_city")
+                or flight_data.get("destination")
+                or flight_data.get("to")
+                or ""
+            )
+            wanted_origin_code = _route_iata(requested_origin)
+            wanted_destination_code = _route_iata(requested_destination)
+            saved_origin_code = _route_iata(saved_origin)
+            saved_destination_code = _route_iata(saved_destination)
+
+            origin_ok = (
+                bool(wanted_origin_code and saved_origin_code == wanted_origin_code)
+                or clean_city_name(saved_origin).casefold() == clean_city_name(requested_origin).casefold()
+            )
+            destination_ok = (
+                bool(wanted_destination_code and saved_destination_code == wanted_destination_code)
+                or clean_city_name(saved_destination).casefold() == clean_city_name(requested_destination).casefold()
+            )
+            return origin_ok and destination_ok
+
+        def start_passenger_details(flight_data):
+            normalized_flight = dict(flight_data)
+            normalized_flight["flight_number"] = str(
+                normalized_flight.get("flight_number") or ""
+            ).strip().upper()
+            normalized_flight["origin"] = (
+                normalized_flight.get("origin_city")
+                or normalized_flight.get("origin")
+                or normalized_flight.get("from")
+            )
+            normalized_flight["destination"] = (
+                normalized_flight.get("destination_city")
+                or normalized_flight.get("destination")
+                or normalized_flight.get("to")
+            )
+            booking_state.clear()
+            booking_state["origin"] = normalized_flight.get("origin")
+            booking_state["destination"] = normalized_flight.get("destination")
+            booking_state["flights"] = [normalized_flight]
+            booking_state["selected_flight"] = normalized_flight
+            booking_state["step"] = "name"
+            session["last_searched_flight"] = normalized_flight
+            return (
+                f"Great! Flight {normalized_flight['flight_number']} is selected "
+                f"from {normalized_flight['origin']} to {normalized_flight['destination']}.\n\n"
+                "Please enter the passenger name."
+            )
+
+        # Handle short confirmations for the flight shown in the previous
+        # assistant message ("book it", "yes", "confirm", etc.).
+        confirmation_phrases = {
+            "book it", "book this", "book this flight", "yes", "yes book it",
+            "yeah", "yep", "confirm", "confirm booking", "proceed",
+            "continue", "okay", "ok"
+        }
+        is_booking_confirmation = (
+            message_lower.strip() in confirmation_phrases
+            or bool(re.fullmatch(
+                r"(?:yes|yeah|yep|ok|okay)[.! ]+(?:book it|confirm|proceed)?",
+                message_lower.strip()
+            ))
+        )
+
+        if is_booking_confirmation:
+            last_flight = session.get("last_searched_flight")
+            if isinstance(last_flight, dict):
+                last_number = str(last_flight.get("flight_number") or "").strip().upper()
+                verified_last_flight = None
+
+                if last_number:
+                    connection = get_db_connection()
+                    try:
+                        row = connection.execute(
+                            "SELECT * FROM flights WHERE UPPER(flight_number) = ? LIMIT 1",
+                            (last_number,)
+                        ).fetchone()
+                        if row:
+                            verified_last_flight = dict(row)
+                    finally:
+                        connection.close()
+
+                if verified_last_flight:
+                    return send_chat_reply(
+                        message,
+                        start_passenger_details(verified_last_flight)
+                    )
+
+            return send_chat_reply(
+                message,
+                "I need a selected flight first. Please search flights and choose one, "
+                "then type 'book it'."
+            )
+
+        # A flight card sends its selected flight object directly. This avoids
+        # asking Gemini to rediscover a flight that the user already selected.
+        if booking_intent and isinstance(selected_flight_payload, dict):
+            # A flight card is already a result returned by VAAYU's search page.
+            # Use that exact selected record and proceed to passenger details.
+            # Re-searching it through a second API can incorrectly reject valid
+            # results (different airport-name formats, API availability, etc.).
+            payload_number = str(selected_flight_payload.get("flight_number") or "").strip().upper()
+            payload_origin = (
+                selected_flight_payload.get("origin_city")
+                or selected_flight_payload.get("origin")
+                or selected_flight_payload.get("from")
+                or origin
+            )
+            payload_destination = (
+                selected_flight_payload.get("destination_city")
+                or selected_flight_payload.get("destination")
+                or selected_flight_payload.get("to")
+                or destination
+            )
+
+            if payload_number and payload_origin and payload_destination:
+                selected_record = dict(selected_flight_payload)
+                selected_record["flight_number"] = payload_number
+                selected_record["origin"] = payload_origin
+                selected_record["destination"] = payload_destination
+                return send_chat_reply(
+                    message,
+                    start_passenger_details(selected_record)
+                )
+
+            return send_chat_reply(
+                message,
+                "The selected flight details are incomplete. Please return to Search Flights and select the flight again."
+            )
+
+        # Text booking request with flight number + route.
+        if booking_intent and requested_flight and origin and destination:
+            matched_flight = None
             connection = get_db_connection()
             try:
-                flight = connection.execute(
-                    """
-                    SELECT *
-                    FROM flights
-                    WHERE UPPER(flight_number) = ?
-                    LIMIT 1
-                    """,
+                row = connection.execute(
+                    "SELECT * FROM flights WHERE UPPER(flight_number) = ? LIMIT 1",
                     (requested_flight,)
                 ).fetchone()
+                if row and route_matches(dict(row), origin, destination):
+                    matched_flight = dict(row)
             finally:
                 connection.close()
 
-            if flight:
-                flight_data = dict(flight)
+            if matched_flight is None:
+                try:
+                    from agent.tools import search_external_flights
+                    external = search_external_flights(origin, destination)
+                    if isinstance(external, list):
+                        for item in external:
+                            if (
+                                str(item.get("flight_number") or "").strip().upper() == requested_flight
+                                and route_matches(item, origin, destination)
+                            ):
+                                matched_flight = dict(item)
+                                break
+                except Exception:
+                    app.logger.exception("External flight lookup failed for booking request")
 
-                db_origin = clean_city_name(flight_data.get("origin", "")).casefold()
-                db_destination = clean_city_name(flight_data.get("destination", "")).casefold()
+            if matched_flight:
+                session["last_searched_flight"] = dict(matched_flight)
+                return send_chat_reply(message, start_passenger_details(matched_flight))
 
-                # Match city names or their airport codes.
-                origin_matches = (
-                    db_origin == origin.casefold()
-                    or db_origin == str(city_to_iata(origin) or "").casefold()
+            return send_chat_reply(
+                message,
+                f"I couldn't find flight {requested_flight} operating from {origin} to {destination}. "
+                "Please check the flight number or search available flights."
+            )
+
+        # New route booking request without a flight number: search actual flight
+        # records and either select the only match or ask which result to book.
+        if booking_intent and origin and destination:
+            route_flights = _local_flights_for_route(origin, destination)
+
+            if not route_flights:
+                try:
+                    from agent.tools import search_external_flights
+                    external = search_external_flights(origin, destination)
+                    if isinstance(external, list):
+                        route_flights = [dict(item) for item in external if isinstance(item, dict)]
+                except Exception:
+                    app.logger.exception("Flight search failed during chatbot booking")
+
+            if airline and route_flights:
+                airline_matches = [
+                    item for item in route_flights
+                    if airline.casefold() in str(item.get("airline") or "").casefold()
+                ]
+                if airline_matches:
+                    route_flights = airline_matches
+
+            if len(route_flights) == 1:
+                session["last_searched_flight"] = dict(route_flights[0])
+                return send_chat_reply(message, start_passenger_details(route_flights[0]))
+
+            if len(route_flights) > 1:
+                session["last_searched_flight"] = dict(route_flights[0])
+                booking_state.clear()
+                booking_state["origin"] = origin
+                booking_state["destination"] = destination
+                booking_state["flights"] = route_flights
+                booking_state["step"] = "flight"
+                options = [
+                    f"{index}. {item.get('flight_number', 'Unknown')} - "
+                    f"{item.get('airline', 'Airline')} - "
+                    f"Departure: {item.get('departure_time', 'Not available')}"
+                    for index, item in enumerate(route_flights[:8], start=1)
+                ]
+                return send_chat_reply(
+                    message,
+                    f"I found {len(route_flights)} flights from {origin} to {destination}:\n\n"
+                    + "\n".join(options)
+                    + "\n\nPlease enter the flight number you want to book."
                 )
-                destination_matches = (
-                    db_destination == destination.casefold()
-                    or db_destination == str(city_to_iata(destination) or "").casefold()
-                )
 
-                if origin_matches and destination_matches:
-                    booking_state.clear()
-                    booking_state["origin"] = flight_data.get("origin")
-                    booking_state["destination"] = flight_data.get("destination")
-                    booking_state["flights"] = [flight_data]
-                    booking_state["selected_flight"] = flight_data
-                    booking_state["step"] = "name"
+            return send_chat_reply(
+                message,
+                f"I couldn't find available flights from {origin} to {destination}. "
+                "Try another route or use Search Flights to see current options."
+            )
 
-                    session["last_searched_flight"] = flight_data
+        # ----------------------------------------------------
+        # FINAL BOOKING SAFETY ROUTER
+        # Never send a clear flight-booking request to Gemini/RAG.
+        # If a flight number is supplied, use the local flight table
+        # to identify its saved route when the user omitted the route.
+        # ----------------------------------------------------
+        if booking_intent:
+            if requested_flight and not (origin and destination):
+                connection = get_db_connection()
+                try:
+                    row = connection.execute(
+                        """
+                        SELECT * FROM flights
+                        WHERE UPPER(flight_number) = ?
+                        LIMIT 1
+                        """,
+                        (requested_flight,)
+                    ).fetchone()
+                finally:
+                    connection.close()
 
-                    reply = (
-                        f"Great! Flight {requested_flight} from "
-                        f"{origin} to {destination} is selected.\n\n"
-                        "Please enter the passenger name."
+                if row:
+                    flight_from_db = dict(row)
+                    return send_chat_reply(
+                        message,
+                        start_passenger_details(flight_from_db)
                     )
-                    return send_chat_reply(message, reply)
 
-                reply = (
-                    f"I found flight {requested_flight}, but its saved route "
-                    f"({flight_data.get('origin')} to {flight_data.get('destination')}) "
-                    f"does not match {origin} to {destination}. "
-                    "Please check the flight details."
+                return send_chat_reply(
+                    message,
+                    f"I couldn't find flight {requested_flight} in the VAAYU flight records. "
+                    "Please search flights and select an available flight."
                 )
-                return send_chat_reply(message, reply)
 
-            # If flight number is not in local DB, let the agent handle it.
-            print("Requested flight number not found in local database:", requested_flight)
+            if not requested_flight and not (origin and destination):
+                return send_chat_reply(
+                    message,
+                    "Sure! I can help you book a flight. Please provide your source city and destination city, "
+                    "or select a flight from Search Flights."
+                )
+
+        # ----------------------------------------------------
+        # FINAL CHATBOT BOOKING GUARD
+        # A clear booking command must never be sent to Gemini/RAG.
+        # If the user supplies a flight number, verify it directly
+        # against VAAYU's flight table and start passenger details.
+        # ----------------------------------------------------
+
+        if booking_intent:
+            if requested_flight:
+                connection = get_db_connection()
+                try:
+                    row = connection.execute(
+                        "SELECT * FROM flights WHERE UPPER(flight_number) = ? LIMIT 1",
+                        (requested_flight,)
+                    ).fetchone()
+                finally:
+                    connection.close()
+
+                if row:
+                    flight_from_db = dict(row)
+                    if origin and destination and not route_matches(
+                        flight_from_db, origin, destination
+                    ):
+                        return send_chat_reply(
+                            message,
+                            f"Flight {requested_flight} is saved for "
+                            f"{flight_from_db.get('origin')} to "
+                            f"{flight_from_db.get('destination')}, not "
+                            f"{origin} to {destination}. Please check the route."
+                        )
+
+                    return send_chat_reply(
+                        message,
+                        start_passenger_details(flight_from_db)
+                    )
+
+                # Do not pass an unresolved flight-booking request to RAG.
+                return send_chat_reply(
+                    message,
+                    f"I couldn't find flight {requested_flight} in the available VAAYU flight records. "
+                    "Please open Search Flights, choose an available flight, and click Book."
+                )
+
+            if origin and destination:
+                route_flights = _local_flights_for_route(origin, destination)
+                if len(route_flights) == 1:
+                    return send_chat_reply(
+                        message,
+                        start_passenger_details(route_flights[0])
+                    )
+
+                if len(route_flights) > 1:
+                    booking_state.clear()
+                    booking_state["origin"] = origin
+                    booking_state["destination"] = destination
+                    booking_state["flights"] = route_flights
+                    booking_state["step"] = "flight"
+                    options = [
+                        f"{index}. {item.get('flight_number', 'Unknown')} - "
+                        f"{item.get('airline', 'Airline')} - "
+                        f"Departure: {item.get('departure_time', 'Not available')}"
+                        for index, item in enumerate(route_flights[:8], start=1)
+                    ]
+                    return send_chat_reply(
+                        message,
+                        f"I found flights from {origin} to {destination}:\\n\\n"
+                        + "\\n".join(options)
+                        + "\\n\\nPlease enter the flight number you want to book."
+                    )
+
+            return send_chat_reply(
+                message,
+                "I can help with the booking. Please select a flight from Search Flights "
+                "or send its flight number and route, for example: "
+                "'Book flight 6E108 from Hyderabad to Chandigarh.'"
+            )
 
         # ----------------------------------------------------
         # AI AGENT
@@ -1052,6 +1659,29 @@ def chat():
                 agent_reply = None
 
         if agent_reply and not agent_reply.casefold().startswith("i'm not sure"):
+            # Remember a real flight number shown in the assistant's result.
+            reply_flight_match = re.search(
+                r"\b([A-Z0-9]{2,3}\d{2,5}[A-Z]?)\b",
+                agent_reply,
+                re.IGNORECASE
+            )
+            if reply_flight_match and re.search(
+                r"\b(?:available|found|flight)\b",
+                agent_reply,
+                re.IGNORECASE
+            ):
+                reply_flight_number = reply_flight_match.group(1).upper()
+                connection = get_db_connection()
+                try:
+                    row = connection.execute(
+                        "SELECT * FROM flights WHERE UPPER(flight_number) = ? LIMIT 1",
+                        (reply_flight_number,)
+                    ).fetchone()
+                    if row:
+                        session["last_searched_flight"] = dict(row)
+                finally:
+                    connection.close()
+
             return send_chat_reply(message, agent_reply)
 
         # ----------------------------------------------------
