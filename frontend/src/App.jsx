@@ -2,7 +2,7 @@
 import React, { useRef, useState } from "react";
 import "./App.css";
 
-const API_BASE = "http://127.0.0.1:5000";
+const API_BASE = "https://vaayu-airlines.onrender.com";
 
 const navItems = [
   ["home", "Home"],
